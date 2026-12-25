@@ -45,7 +45,12 @@ export interface D1Database {
   prepare(query: string): D1PreparedStatement;
 }
 
+export interface FetcherBinding {
+  fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
+}
+
 export interface CloudflareEnv {
+  ASSETS: FetcherBinding;
   DB?: D1Database;
   SASPAY_API_KEY?: string;
   SASPAY_WEBHOOK_SECRET?: string;
