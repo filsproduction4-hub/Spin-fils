@@ -14,6 +14,7 @@ import {
   sanitizeDisplayName,
 } from '../services/walletService';
 import { BLUEPRINT_CONSTRAINTS, UserWallet } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SpinFilsLogo } from './SpinFilsLogo';
 
 interface WelcomeScreenProps {
@@ -315,6 +316,8 @@ export function WelcomeScreen({
                 <Phone className="w-[18px] h-[18px] text-[#FACC15]" aria-hidden="true" />
                 <span>Continuer avec un numéro de téléphone</span>
               </button>
+
+              <PWAInstallButton />
             </div>
           </div>
         )}
