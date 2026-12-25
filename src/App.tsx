@@ -20,10 +20,9 @@ function SpinFilsApp() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [wallet, setWallet] = useState<UserWallet | null>(null);
   const [pendingPhoneUser, setPendingPhoneUser] = useState<User | null>(null);
-  const [activeView, setActiveView] = useState<'wallet' | 'wheel'>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('payment_ref') ? 'wheel' : 'wallet';
-  });
+  const [activeView, setActiveView] = useState<'wheel' | 'wallet'>('wheel');
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   // 1. Strict 2-second Splash Screen timer
   useEffect(() => {
@@ -67,6 +66,8 @@ function SpinFilsApp() {
         if (existingWallet) {
           setWallet(existingWallet);
           setPendingPhoneUser(null);
+          setShowAuthModal(false);
+          setAuthNotice(null);
         } else {
           const isPhoneUser = Boolean(
             user.phoneNumber &&
@@ -77,12 +78,15 @@ function SpinFilsApp() {
             // New phone user needs to enter their display name once
             setPendingPhoneUser(user);
             setWallet(null);
+            setShowAuthModal(true);
           } else {
             // Google user: create wallet once with 2 free demo spins
             const created = await ensureUserWalletOnSignIn(user, 'google');
             if (active) {
               setWallet(created);
               setPendingPhoneUser(null);
+              setShowAuthModal(false);
+              setAuthNotice(null);
             }
           }
         }
@@ -126,35 +130,63 @@ function SpinFilsApp() {
     await signOut(auth);
     setWallet(null);
     setPendingPhoneUser(null);
-    setActiveView('wallet');
+    setActiveView('wheel');
+    setShowAuthModal(false);
+  };
+
+  const handleRequestAuth = (notice?: string) => {
+    setAuthNotice(notice ?? null);
+    setShowAuthModal(true);
   };
 
   return (
     <>
       {authReady && (
-        !currentUser || !wallet ? (
-          <WelcomeScreen
-            onAuthenticated={(loadedWallet) => {
-              setWallet(loadedWallet);
-              setActiveView('wallet');
-            }}
-            pendingPhoneUser={pendingPhoneUser}
-            onClearPendingPhoneUser={() => setPendingPhoneUser(null)}
-          />
-        ) : activeView === 'wheel' ? (
-          <WheelScreen
-            wallet={wallet}
-            onBack={() => setActiveView('wallet')}
-            onWalletUpdated={(updated) => setWallet(updated)}
-          />
-        ) : (
+        activeView === 'wallet' && currentUser && wallet ? (
           <WalletScreen
             wallet={wallet}
             onSignOut={handleSignOut}
             onOpenWheel={() => setActiveView('wheel')}
           />
+        ) : (
+          <WheelScreen
+            wallet={wallet}
+            onOpenWallet={() => setActiveView('wallet')}
+            onRequestAuth={handleRequestAuth}
+            onWalletUpdated={(updated) => setWallet(updated)}
+          />
         )
       )}
+
+      {/* Login Modal (Google / Phone Auth) opened from header or unauthenticated payment click */}
+      {authReady && (showAuthModal || Boolean(pendingPhoneUser)) && !wallet && (
+        <div
+          className="fixed inset-0 z-50 bg-[#070E24]/60 flex items-end sm:items-center justify-center p-0 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Connexion Spin Fils"
+        >
+          <div className="w-full sm:max-w-[440px]">
+            <WelcomeScreen
+              isModal
+              noticeMessage={authNotice}
+              onClose={() => {
+                setShowAuthModal(false);
+                setAuthNotice(null);
+              }}
+              onAuthenticated={(loadedWallet) => {
+                setWallet(loadedWallet);
+                setShowAuthModal(false);
+                setAuthNotice(null);
+                setActiveView('wheel');
+              }}
+              pendingPhoneUser={pendingPhoneUser}
+              onClearPendingPhoneUser={() => setPendingPhoneUser(null)}
+            />
+          </div>
+        </div>
+      )}
+
       {splashVisible && <SplashScreen fadingOut={shouldFadeOut} />}
     </>
   );

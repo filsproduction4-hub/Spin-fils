@@ -21,6 +21,9 @@ interface WelcomeScreenProps {
   onAuthenticated: (wallet: UserWallet) => void;
   pendingPhoneUser: User | null;
   onClearPendingPhoneUser: () => void;
+  isModal?: boolean;
+  onClose?: () => void;
+  noticeMessage?: string | null;
 }
 
 type AuthStep = 'welcome' | 'phone-input' | 'phone-otp' | 'phone-name';
@@ -86,6 +89,9 @@ export function WelcomeScreen({
   onAuthenticated,
   pendingPhoneUser,
   onClearPendingPhoneUser,
+  isModal = false,
+  onClose,
+  noticeMessage,
 }: WelcomeScreenProps) {
   const [step, setStep] = useState<AuthStep>(pendingPhoneUser ? 'phone-name' : 'welcome');
   const [countryCode, setCountryCode] = useState('+225');
@@ -248,11 +254,27 @@ export function WelcomeScreen({
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#FFFFFF] text-[#070E24] flex flex-col justify-between px-6 py-10 sm:py-14">
-      <div className="w-full max-w-[440px] mx-auto flex-1 flex flex-col justify-center">
+    <div
+      className={
+        isModal
+          ? 'w-full bg-[#FFFFFF] text-[#070E24] rounded-t-3xl sm:rounded-3xl p-6 sm:p-8 max-h-[90dvh] overflow-y-auto relative'
+          : 'min-h-screen w-full bg-[#FFFFFF] text-[#070E24] flex flex-col justify-between px-6 py-10 sm:py-14'
+      }
+    >
+      {isModal && onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          className="absolute top-4 right-4 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-[#070E24] cursor-pointer"
+          aria-label="Fermer"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      )}
+      <div className={isModal ? 'w-full' : 'w-full max-w-[440px] mx-auto flex-1 flex flex-col justify-center'}>
         {/* Small logo at top */}
-        <div className="mb-10 flex items-center gap-3">
-          <SpinFilsLogo size={40} variant="light" />
+        <div className={isModal ? 'mb-6 flex items-center gap-3 pr-10' : 'mb-10 flex items-center gap-3'}>
+          <SpinFilsLogo size={isModal ? 32 : 40} variant="light" />
           <span className="font-display text-lg font-bold tracking-tight text-[#070E24]">
             Spin Fils
           </span>
@@ -260,11 +282,11 @@ export function WelcomeScreen({
 
         {step === 'welcome' && (
           <div>
-            <h1 className="font-display text-3xl sm:text-[34px] font-bold tracking-tight text-[#070E24] leading-[1.15] text-balance mb-4">
-              Bienvenue sur Spin Fils
+            <h1 className={isModal ? 'font-display text-2xl font-bold tracking-tight text-[#070E24] leading-snug mb-2' : 'font-display text-3xl sm:text-[34px] font-bold tracking-tight text-[#070E24] leading-[1.15] text-balance mb-4'}>
+              {isModal ? 'Connecte-toi pour jouer' : 'Bienvenue sur Spin Fils'}
             </h1>
-            <p className="text-base text-slate-600 leading-relaxed mb-12">
-              Tourne la roue, tente ta chance et gagne des récompenses.
+            <p className={isModal ? 'text-sm text-slate-600 leading-relaxed mb-6' : 'text-base text-slate-600 leading-relaxed mb-12'}>
+              {noticeMessage || 'Tourne la roue, tente ta chance et gagne des récompenses.'}
             </p>
 
             {errorMessage && (
@@ -317,7 +339,7 @@ export function WelcomeScreen({
                 <span>Continuer avec un numéro de téléphone</span>
               </button>
 
-              <PWAInstallButton />
+              {!isModal && <PWAInstallButton />}
             </div>
           </div>
         )}
@@ -499,7 +521,7 @@ export function WelcomeScreen({
       </div>
 
       {/* Bottom legal notice */}
-      <footer className="w-full max-w-[440px] mx-auto pt-8 text-center space-y-1.5">
+      <footer className={isModal ? 'w-full pt-6 text-center space-y-1.5' : 'w-full max-w-[440px] mx-auto pt-8 text-center space-y-1.5'}>
         <p className="text-xs text-slate-500 leading-relaxed">
           En continuant, tu acceptes les{' '}
           <button
@@ -511,9 +533,11 @@ export function WelcomeScreen({
           </button>
           .
         </p>
-        <p className="text-xs text-slate-400">
-          Fils TSIBA
-        </p>
+        {!isModal && (
+          <p className="text-xs text-slate-400">
+            Fils TSIBA
+          </p>
+        )}
       </footer>
 
       {showTermsModal && (

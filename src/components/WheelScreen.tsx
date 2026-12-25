@@ -1,5 +1,5 @@
 import { MouseEvent, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Copy, X } from 'lucide-react';
+import { Check, Copy, Wallet, X } from 'lucide-react';
 import { auth } from '../firebase';
 import {
   checkSasPayPaymentStatus,
@@ -20,11 +20,20 @@ import {
   WHEEL_SLICES,
   WheelSlice,
 } from '../wheelConfig';
+import { PWAInstallButton } from './PWAInstallButton';
+import { SpinFilsLogo } from './SpinFilsLogo';
 
 const ADMIN_EMAIL = 'tsibafils04@gmail.com';
 const POLL_INTERVAL_MS = 3000;
 const POLL_TIMEOUT_MS = 120000;
 const PENDING_PAYMENT_KEY_PREFIX = 'spin_fils_pending_payment_';
+const SLICE_COUNT = WHEEL_SLICES.length;
+const SLICE_ANGLE = 360 / SLICE_COUNT; // 40 deg
+const WHEEL_CENTER = 210;
+const WHEEL_RADIUS = 188;
+const TEXT_RADIUS = 122;
+const SPIN_DURATION_MS = 4200; // Fast start, smooth deceleration, crisp stop (<= 4.5s)
+const POST_PAYMENT_GUARD_MS = 900; // Prevents accidental tap-through right after payment
 
 function getPendingStorageKey(uid: string): string {
   return `${PENDING_PAYMENT_KEY_PREFIX}${uid}`;
@@ -37,13 +46,6 @@ function clearPaymentRefFromUrl(): void {
     window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
   }
 }
-const SLICE_COUNT = WHEEL_SLICES.length;
-const SLICE_ANGLE = 360 / SLICE_COUNT; // 40 deg
-const WHEEL_CENTER = 210;
-const WHEEL_RADIUS = 188;
-const TEXT_RADIUS = 122;
-const SPIN_DURATION_MS = 4200; // Fast start, smooth deceleration, crisp stop (<= 4.5s)
-const POST_PAYMENT_GUARD_MS = 900; // Prevents accidental tap-through right after payment
 
 function easeOutQuart(t: number): number {
   return 1 - Math.pow(1 - t, 4);
@@ -63,6 +65,22 @@ function describeSlicePath(index: number): string {
   return `M ${WHEEL_CENTER} ${WHEEL_CENTER} L ${x1.toFixed(3)} ${y1.toFixed(3)} A ${WHEEL_RADIUS} ${WHEEL_RADIUS} 0 0 1 ${x2.toFixed(3)} ${y2.toFixed(3)} Z`;
 }
 
+function getSliceEffectDescription(slice: WheelSlice): string {
+  if (slice.moneyDelta > 0) {
+    return `Ajouté à ton argent gagné (${slice.creditLabel})`;
+  }
+  if (slice.pointsDelta > 0) {
+    return `Ajouté à ton solde de points (${slice.creditLabel})`;
+  }
+  if (slice.toursRewardDelta > 0) {
+    return `Tours bonus crédités (${slice.creditLabel})`;
+  }
+  if (slice.toursRewardDelta < 0) {
+    return `Déduit de tes tours (${slice.creditLabel})`;
+  }
+  return 'Aucun gain sur ce tour';
+}
+
 interface LandedOutcome {
   slice: WheelSlice;
   mode: SpinMode;
@@ -70,14 +88,16 @@ interface LandedOutcome {
 }
 
 interface WheelScreenProps {
-  wallet: UserWallet;
-  onBack: () => void;
+  wallet: UserWallet | null;
+  onOpenWallet: () => void;
+  onRequestAuth: (notice?: string) => void;
   onWalletUpdated: (updated: UserWallet) => void;
 }
 
 export function WheelScreen({
   wallet,
-  onBack,
+  onOpenWallet,
+  onRequestAuth,
   onWalletUpdated,
 }: WheelScreenProps) {
   const [isSpinning, setIsSpinning] = useState(false);
@@ -101,8 +121,12 @@ export function WheelScreen({
   const paymentGuardUntilRef = useRef(0);
   const activePollingRef = useRef<string | null>(null);
 
+  const isAuthenticated = Boolean(wallet);
+  const walletUid = wallet?.uid ?? null;
+
   // Admin-only visibility (verified Fils Tanety Google account)
   const isAdminAccount =
+    isAuthenticated &&
     Boolean(auth.currentUser?.emailVerified) &&
     (auth.currentUser?.email ?? '').toLowerCase() === ADMIN_EMAIL;
 
@@ -119,14 +143,21 @@ export function WheelScreen({
     };
   }, []);
 
+  useEffect(() => {
+    if (walletUid) {
+      setErrorMessage((prev) =>
+        prev === "Connecte-toi d'abord pour acheter un tour." ? null : prev
+      );
+    }
+  }, [walletUid]);
+
   // Poll SasPay payment confirmation automatically on return (every 3s for up to 2 minutes)
   useEffect(() => {
-    const uid = wallet.uid;
-    if (!uid) return;
+    if (!walletUid) return;
 
     const urlParams = new URLSearchParams(window.location.search);
     const urlRef = urlParams.get('payment_ref')?.trim() || '';
-    const storageKey = getPendingStorageKey(uid);
+    const storageKey = getPendingStorageKey(walletUid);
     const storedRef = (() => {
       try {
         return window.localStorage.getItem(storageKey)?.trim() || '';
@@ -160,7 +191,7 @@ export function WheelScreen({
     };
 
     const failAndStop = async () => {
-      await markSasPayPaymentFailed(uid, candidateRef);
+      await markSasPayPaymentFailed(walletUid, candidateRef);
       if (cancelled) return;
       cleanupPendingRef();
       setIsConfirmingPayment(false);
@@ -180,7 +211,7 @@ export function WheelScreen({
           stopAnimationFrame();
           paymentGuardUntilRef.current = Date.now() + POST_PAYMENT_GUARD_MS;
 
-          const creditRes = await creditVerifiedSasPayPayment(uid, candidateRef);
+          const creditRes = await creditVerifiedSasPayPayment(walletUid, candidateRef);
           await markServerPaymentClaimed(candidateRef);
           if (cancelled) return;
 
@@ -246,13 +277,14 @@ export function WheelScreen({
         activePollingRef.current = null;
       }
     };
-  }, [wallet.uid, onWalletUpdated, activePaymentRef]);
+  }, [walletUid, onWalletUpdated, activePaymentRef]);
 
   // Freeze displayed money/points during the spin so rewards reveal on landing
   const activeWallet = isSpinning && frozenWallet ? frozenWallet : wallet;
-  const toursRestants = activeWallet.toursDisponibles;
-  const isPaidMode = activeWallet.hasPaidMode === true;
-  const isNegative = toursRestants < 0;
+  const toursRestants = activeWallet?.toursDisponibles ?? 0;
+  const pointsFils = activeWallet?.pointsFils ?? 0;
+  const isPaidMode = activeWallet?.hasPaidMode === true;
+  const isNegative = isAuthenticated && toursRestants < 0;
   const toursToRepay = isNegative ? Math.abs(toursRestants) : 0;
   const isBusy = isSpinning || isSubmitting || isPaying || isConfirmingPayment;
 
@@ -285,8 +317,11 @@ export function WheelScreen({
   };
 
   const handleSpin = async (event: MouseEvent<HTMLButtonElement>) => {
-    // Only a genuine human click on Tourner can start a wheel rotation
     if (!event.isTrusted) return;
+    if (!wallet) {
+      onRequestAuth("Connecte-toi d'abord pour tourner la roue.");
+      return;
+    }
     if (Date.now() < paymentGuardUntilRef.current) return;
     if (isBusy || toursRestants <= 0) return;
 
@@ -341,7 +376,6 @@ export function WheelScreen({
         if (progress < 1) {
           rafRef.current = window.requestAnimationFrame(step);
         } else {
-          // Exact final snap to target angle
           rotationRef.current = targetRotation;
           if (wheelSvgRef.current) {
             wheelSvgRef.current.style.transform = `rotate(${targetRotation.toFixed(3)}deg)`;
@@ -374,9 +408,13 @@ export function WheelScreen({
 
   const handleSasPayPayment = async (event: MouseEvent<HTMLButtonElement>) => {
     if (!event.isTrusted) return;
+    if (!wallet) {
+      setErrorMessage("Connecte-toi d'abord pour acheter un tour.");
+      onRequestAuth("Connecte-toi d'abord pour payer ton tour par Mobile Money et jouer.");
+      return;
+    }
     if (isBusy || wallet.toursDisponibles > 0) return;
 
-    // Ensure no animation can run and guard against accidental double-tap spin
     stopAnimationFrame();
     paymentGuardUntilRef.current = Date.now() + POST_PAYMENT_GUARD_MS;
 
@@ -428,315 +466,415 @@ export function WheelScreen({
   };
 
   return (
-    <div className="min-h-[100dvh] w-full bg-[#F8FAFC] text-[#070E24] flex flex-col overflow-x-hidden">
-      {/* Compact Header + Always-Visible 3-Column Balances */}
-      <header className="w-full bg-white border-b border-slate-200 shrink-0">
-        <div className="max-w-3xl mx-auto px-3 sm:px-6 h-12 flex items-center justify-between gap-4">
-          <button
-            type="button"
-            onClick={onBack}
-            disabled={isBusy}
-            className="inline-flex items-center gap-1.5 px-2 min-h-[40px] rounded-full text-sm font-medium text-slate-700 hover:text-[#070E24] hover:bg-slate-100 whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            <span>Portefeuille</span>
-          </button>
+    <div className="min-h-[100dvh] w-full bg-[#F8FAFC] text-[#070E24] overflow-x-hidden">
+      {/* FIRST SCREEN: Entirely visible without scrolling on mobile */}
+      <section className="min-h-[100dvh] w-full flex flex-col justify-between">
+        {/* 1. Compact Top Bar */}
+        <header className="w-full bg-white border-b border-slate-200 shrink-0">
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
+              <SpinFilsLogo size={28} variant="light" />
+              <span className="font-display text-base font-bold tracking-tight text-[#070E24]">
+                Spin Fils
+              </span>
+            </div>
 
-          <span className="font-display text-sm sm:text-base font-bold tracking-tight text-[#070E24] whitespace-nowrap shrink-0 select-none">
-            Spin Fils
-          </span>
-        </div>
+            {isAuthenticated ? (
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex items-center gap-2 text-xs sm:text-sm tabular-nums text-slate-600 whitespace-nowrap">
+                  <span>
+                    <strong className="font-semibold text-[#070E24]">
+                      {pointsFils.toLocaleString('fr-FR')}
+                    </strong>{' '}
+                    pts
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
+                  <span className={isNegative ? 'text-red-600 font-semibold' : ''}>
+                    <strong
+                      className={`font-semibold ${isNegative ? 'text-red-600' : 'text-[#070E24]'}`}
+                    >
+                      {toursRestants.toLocaleString('fr-FR')}
+                    </strong>{' '}
+                    {Math.abs(toursRestants) <= 1 ? 'tour' : 'tours'}
+                  </span>
+                </div>
 
-        <div
-          aria-label="Soldes du portefeuille"
-          className="max-w-3xl mx-auto px-3 sm:px-6 pb-3 pt-1 grid grid-cols-3 gap-2"
-        >
-          <div
-            className={`rounded-xl px-2.5 py-2 text-center min-w-0 ${
-              isNegative
-                ? 'bg-red-50 border border-red-300 text-red-700'
-                : 'bg-[#070E24] text-white'
-            }`}
-          >
-            <p
-              className={`text-[11px] font-medium leading-tight truncate ${
-                isNegative ? 'text-red-600' : 'text-slate-300'
-              }`}
-            >
-              Tours
-            </p>
-            <p
-              className={`font-display text-base sm:text-lg font-bold tabular-nums leading-tight mt-0.5 truncate ${
-                isNegative ? 'text-red-600' : 'text-[#FACC15]'
-              }`}
-            >
-              {toursRestants.toLocaleString('fr-FR')}
-            </p>
+                <button
+                  type="button"
+                  onClick={onOpenWallet}
+                  disabled={isBusy}
+                  aria-label="Ouvrir mon portefeuille"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-full border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-[#070E24] hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Wallet className="w-4 h-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Portefeuille</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onRequestAuth()}
+                className="min-h-[38px] px-4 rounded-full bg-[#070E24] text-white text-xs sm:text-sm font-semibold hover:bg-[#0E1A3D] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Se connecter
+              </button>
+            )}
           </div>
+        </header>
 
-          <div className="bg-[#F8FAFC] border border-slate-200 rounded-xl px-2.5 py-2 text-center min-w-0">
-            <p className="text-[11px] font-medium text-slate-500 leading-tight truncate">
-              Argent gagné
-            </p>
-            <p className="font-display text-sm sm:text-lg font-bold text-[#070E24] tabular-nums leading-tight mt-0.5 truncate">
-              {activeWallet.argentGagne.toLocaleString('fr-FR')} FCFA
-            </p>
-          </div>
+        {/* Main above-the-fold arena */}
+        <main className="flex-1 w-full max-w-3xl mx-auto px-4 pt-3 pb-4 sm:py-5 flex flex-col items-center justify-between gap-2 sm:gap-4">
+          {/* 2. Short, clear title */}
+          <h1 className="font-display text-lg sm:text-2xl font-bold tracking-tight text-[#070E24] text-center leading-snug max-w-md text-balance shrink-0">
+            Tourne la roue, gagne des points, retire ton argent
+          </h1>
 
-          <div className="bg-[#F8FAFC] border border-slate-200 rounded-xl px-2.5 py-2 text-center min-w-0">
-            <p className="text-[11px] font-medium text-slate-500 leading-tight truncate">
-              Points Fils
-            </p>
-            <p className="font-display text-base sm:text-lg font-bold text-[#070E24] tabular-nums leading-tight mt-0.5 truncate">
-              {activeWallet.pointsFils.toLocaleString('fr-FR')}
-            </p>
-          </div>
-        </div>
-      </header>
-
-      {/* Single-viewport Wheel & Controls */}
-      <main className="flex-1 w-full max-w-3xl mx-auto px-4 py-4 sm:py-6 flex flex-col items-center justify-between gap-4 bg-[#F8FAFC]">
-        {/* Wheel centered and sized to fit cleanly without scrolling */}
-        <section className="flex-1 flex flex-col items-center justify-center w-full">
-          <div className="relative w-[min(82vw,340px,46dvh)] h-[min(82vw,340px,46dvh)] flex items-center justify-center">
-            {/* Fixed Top Pointer Arrow */}
+          {/* 3. Large centered wheel — fully visible on small phones without scrolling */}
+          <div className="flex-1 flex items-center justify-center w-full py-1">
             <div
-              aria-hidden="true"
-              className="absolute -top-3 left-1/2 -translate-x-1/2 z-20"
+              className={`relative w-[min(86vw,370px,49dvh)] h-[min(86vw,370px,49dvh)] flex items-center justify-center ${
+                !isSpinning && !isSubmitting ? 'animate-wheel-idle' : ''
+              }`}
             >
-              <svg width="34" height="30" viewBox="0 0 36 32" fill="none">
-                <path
-                  d="M18 30L3.5 5C2.8 3.9 3.6 2.5 4.9 2.5H31.1C32.4 2.5 33.2 3.9 32.5 5L18 30Z"
-                  fill="#FACC15"
-                  stroke="#070E24"
-                  strokeWidth="3"
-                  strokeLinejoin="round"
+              {/* Fixed Top Pointer Arrow */}
+              <div
+                aria-hidden="true"
+                className="absolute -top-2.5 left-1/2 -translate-x-1/2 z-20"
+              >
+                <svg width="34" height="30" viewBox="0 0 36 32" fill="none">
+                  <path
+                    d="M18 30L3.5 5C2.8 3.9 3.6 2.5 4.9 2.5H31.1C32.4 2.5 33.2 3.9 32.5 5L18 30Z"
+                    fill="#FACC15"
+                    stroke="#070E24"
+                    strokeWidth="3"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </div>
+
+              {/* Rotating Wheel SVG (no CSS transition; driven exclusively by rAF on click) */}
+              <svg
+                ref={wheelSvgRef}
+                viewBox="0 0 420 420"
+                className="w-full h-full select-none"
+                style={{ transform: `rotate(${rotationRef.current.toFixed(3)}deg)` }}
+                aria-label="Roue Spin Fils à 9 cases"
+              >
+                <circle cx={WHEEL_CENTER} cy={WHEEL_CENTER} r={WHEEL_RADIUS + 10} fill="#070E24" />
+                <circle cx={WHEEL_CENTER} cy={WHEEL_CENTER} r={WHEEL_RADIUS + 3} fill="#FACC15" />
+
+                {WHEEL_SLICES.map((slice, index) => {
+                  const midDeg = index * SLICE_ANGLE + SLICE_ANGLE / 2;
+                  const isLeftHalf = midDeg > 180;
+                  const textTransform = isLeftHalf
+                    ? `rotate(${midDeg - 270} ${WHEEL_CENTER} ${WHEEL_CENTER})`
+                    : `rotate(${midDeg - 90} ${WHEEL_CENTER} ${WHEEL_CENTER})`;
+                  const textX = isLeftHalf
+                    ? WHEEL_CENTER - TEXT_RADIUS
+                    : WHEEL_CENTER + TEXT_RADIUS;
+                  const isTwoLines = slice.lines.length === 2;
+
+                  return (
+                    <g key={slice.id}>
+                      <path
+                        d={describeSlicePath(index)}
+                        fill={slice.bg}
+                        stroke="#070E24"
+                        strokeWidth="1.5"
+                      />
+                      {isTwoLines ? (
+                        <text
+                          fill={slice.textColor}
+                          fontSize="13.5"
+                          fontWeight="700"
+                          fontFamily="Plus Jakarta Sans, DM Sans, sans-serif"
+                          textAnchor="middle"
+                          transform={textTransform}
+                        >
+                          <tspan x={textX} y={WHEEL_CENTER - 4}>
+                            {slice.lines[0]}
+                          </tspan>
+                          <tspan x={textX} y={WHEEL_CENTER + 13}>
+                            {slice.lines[1]}
+                          </tspan>
+                        </text>
+                      ) : (
+                        <text
+                          x={textX}
+                          y={WHEEL_CENTER + 5}
+                          fill={slice.textColor}
+                          fontSize="14.5"
+                          fontWeight="700"
+                          fontFamily="Plus Jakarta Sans, DM Sans, sans-serif"
+                          textAnchor="middle"
+                          transform={textTransform}
+                        >
+                          {slice.lines[0]}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+
+                <circle
+                  cx={WHEEL_CENTER}
+                  cy={WHEEL_CENTER}
+                  r="28"
+                  fill="#070E24"
+                  stroke="#FACC15"
+                  strokeWidth="4"
                 />
+                <circle cx={WHEEL_CENTER} cy={WHEEL_CENTER} r="8" fill="#FACC15" />
               </svg>
             </div>
-
-            {/* Rotating Wheel SVG (no CSS transition; driven exclusively by rAF on click) */}
-            <svg
-              ref={wheelSvgRef}
-              viewBox="0 0 420 420"
-              className="w-full h-full select-none"
-              style={{ transform: `rotate(${rotationRef.current.toFixed(3)}deg)` }}
-              aria-label="Roue Spin Fils à 9 cases"
-            >
-              <circle cx={WHEEL_CENTER} cy={WHEEL_CENTER} r={WHEEL_RADIUS + 10} fill="#070E24" />
-              <circle cx={WHEEL_CENTER} cy={WHEEL_CENTER} r={WHEEL_RADIUS + 3} fill="#FACC15" />
-
-              {WHEEL_SLICES.map((slice, index) => {
-                const midDeg = index * SLICE_ANGLE + SLICE_ANGLE / 2;
-                const isLeftHalf = midDeg > 180;
-                const textTransform = isLeftHalf
-                  ? `rotate(${midDeg - 270} ${WHEEL_CENTER} ${WHEEL_CENTER})`
-                  : `rotate(${midDeg - 90} ${WHEEL_CENTER} ${WHEEL_CENTER})`;
-                const textX = isLeftHalf
-                  ? WHEEL_CENTER - TEXT_RADIUS
-                  : WHEEL_CENTER + TEXT_RADIUS;
-                const isTwoLines = slice.lines.length === 2;
-
-                return (
-                  <g key={slice.id}>
-                    <path
-                      d={describeSlicePath(index)}
-                      fill={slice.bg}
-                      stroke="#070E24"
-                      strokeWidth="1.5"
-                    />
-                    {isTwoLines ? (
-                      <text
-                        fill={slice.textColor}
-                        fontSize="13.5"
-                        fontWeight="700"
-                        fontFamily="Plus Jakarta Sans, DM Sans, sans-serif"
-                        textAnchor="middle"
-                        transform={textTransform}
-                      >
-                        <tspan x={textX} y={WHEEL_CENTER - 4}>
-                          {slice.lines[0]}
-                        </tspan>
-                        <tspan x={textX} y={WHEEL_CENTER + 13}>
-                          {slice.lines[1]}
-                        </tspan>
-                      </text>
-                    ) : (
-                      <text
-                        x={textX}
-                        y={WHEEL_CENTER + 5}
-                        fill={slice.textColor}
-                        fontSize="14.5"
-                        fontWeight="700"
-                        fontFamily="Plus Jakarta Sans, DM Sans, sans-serif"
-                        textAnchor="middle"
-                        transform={textTransform}
-                      >
-                        {slice.lines[0]}
-                      </text>
-                    )}
-                  </g>
-                );
-              })}
-
-              <circle
-                cx={WHEEL_CENTER}
-                cy={WHEEL_CENTER}
-                r="28"
-                fill="#070E24"
-                stroke="#FACC15"
-                strokeWidth="4"
-              />
-              <circle cx={WHEEL_CENTER} cy={WHEEL_CENTER} r="8" fill="#FACC15" />
-            </svg>
           </div>
-        </section>
 
-        {/* Bottom Status + Single Clean Action Button */}
-        <section className="w-full max-w-md flex flex-col items-center text-center gap-3 pb-2 shrink-0">
-          {errorMessage && (
-            <div
-              role="alert"
-              className="w-full rounded-2xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700"
-            >
-              {errorMessage}
-            </div>
-          )}
-
-          {pendingCheckoutUrl && isConfirmingPayment && (
-            <div className="w-full rounded-2xl border border-[#070E24]/20 bg-white p-4 flex flex-col gap-3">
-              <p className="text-sm text-[#070E24] leading-snug">
-                Ouvre la page sécurisée SasPay pour finaliser ton paiement (1 tour : 311 FCFA, frais inclus). Cette fenêtre détectera automatiquement la confirmation.
-              </p>
-              <a
-                href={pendingCheckoutUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full min-h-[48px] px-6 rounded-full bg-[#FACC15] text-[#000000] font-display text-sm font-bold flex items-center justify-center hover:bg-[#EAB308]"
+          {/* 4 & 5. Action button + reassuring line */}
+          <div className="w-full max-w-md flex flex-col items-center text-center gap-2.5 shrink-0">
+            {errorMessage && (
+              <div
+                role="alert"
+                className="w-full rounded-2xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700"
               >
-                Ouvrir le paiement SasPay
-              </a>
-            </div>
-          )}
+                {errorMessage}
+              </div>
+            )}
 
-          {paymentMessage && !isSpinning && !landedOutcome && (
-            <div
-              role="status"
-              className={`w-full rounded-2xl border px-4 py-2.5 text-sm font-semibold ${
-                isConfirmingPayment
-                  ? 'border-[#070E24]/20 bg-white text-[#070E24]'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              }`}
-            >
-              {paymentMessage}
-            </div>
-          )}
-
-          {isNegative && !isSpinning && (
-            <div
-              role="alert"
-              className="w-full rounded-2xl border border-red-300 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700 tabular-nums"
-            >
-              Il te reste {toursToRepay} tour{toursToRepay > 1 ? 's' : ''} à rembourser.
-            </div>
-          )}
-
-          {landedOutcome && !isSpinning && (
-            <div
-              aria-live="polite"
-              className="w-full bg-white border border-slate-200 rounded-2xl px-5 py-3.5"
-            >
-              <p className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#070E24] leading-snug">
-                Tu tombes sur {landedOutcome.slice.label}
-              </p>
-              {landedOutcome.mode === 'demo' ? (
-                <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                  Tour d&apos;essai, gain non crédité.
+            {pendingCheckoutUrl && isConfirmingPayment && (
+              <div className="w-full rounded-2xl border border-[#070E24]/20 bg-white p-3.5 flex flex-col gap-2.5">
+                <p className="text-xs sm:text-sm text-[#070E24] leading-snug">
+                  Ouvre la page sécurisée SasPay pour finaliser ton paiement (1 tour : 311 FCFA, frais inclus). Cette fenêtre détectera automatiquement la confirmation.
                 </p>
-              ) : (
-                <p
-                  className={`text-sm font-semibold mt-1 tabular-nums ${
-                    landedOutcome.slice.toursRewardDelta < 0
-                      ? 'text-red-600'
-                      : landedOutcome.slice.moneyDelta > 0 ||
-                          landedOutcome.slice.pointsDelta > 0 ||
-                          landedOutcome.slice.toursRewardDelta > 0
-                        ? 'text-emerald-700'
-                        : 'text-slate-600'
-                  }`}
+                <a
+                  href={pendingCheckoutUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[46px] px-6 rounded-full bg-[#FACC15] text-[#000000] font-display text-sm font-bold flex items-center justify-center hover:bg-[#EAB308]"
                 >
-                  {landedOutcome.creditSummary}
-                </p>
-              )}
-            </div>
-          )}
+                  Ouvrir le paiement SasPay
+                </a>
+              </div>
+            )}
 
-          {/* SINGLE ACTION BUTTON RULE */}
-          {isConfirmingPayment ? (
-            <button
-              key="btn-confirming"
-              type="button"
-              disabled
-              className="w-full min-h-[54px] px-8 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold opacity-70 cursor-not-allowed"
-            >
-              Confirmation...
-            </button>
-          ) : isSpinning || isSubmitting ? (
-            <button
-              key="btn-spinning"
-              type="button"
-              disabled
-              className="w-full min-h-[54px] px-8 rounded-full bg-[#FACC15] text-[#000000] font-display text-base font-bold opacity-70 cursor-not-allowed"
-            >
-              {isSpinning ? 'La roue tourne...' : 'Préparation...'}
-            </button>
-          ) : toursRestants > 0 ? (
-            <button
-              key="btn-spin"
-              type="button"
-              onClick={handleSpin}
-              className="w-full min-h-[54px] px-8 rounded-full bg-[#FACC15] text-[#000000] font-display text-base font-bold flex flex-col items-center justify-center leading-tight hover:bg-[#EAB308] cursor-pointer"
-            >
-              <span>Tourner</span>
-              <span className="text-xs font-semibold text-[#070E24] mt-0.5">
-                {isPaidMode ? 'Tour payant' : 'Tour gratuit démo'}
-              </span>
-            </button>
-          ) : toursRestants === 0 ? (
-            <div key="btn-pay-zero-wrap" className="w-full flex flex-col items-center gap-2">
-              <p className="text-xs font-medium text-slate-600 tabular-nums">
-                1 tour : 311 FCFA, frais inclus
-              </p>
-              <button
-                key="btn-pay-zero"
-                type="button"
-                onClick={handleSasPayPayment}
-                disabled={isPaying}
-                className="w-full min-h-[54px] px-8 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer"
+            {paymentMessage && !isSpinning && !landedOutcome && (
+              <div
+                role="status"
+                className={`w-full rounded-2xl border px-4 py-2 text-sm font-semibold ${
+                  isConfirmingPayment
+                    ? 'border-[#070E24]/20 bg-white text-[#070E24]'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
               >
-                {isPaying ? 'Redirection vers SasPay...' : 'Payer 311 FCFA'}
+                {paymentMessage}
+              </div>
+            )}
+
+            {isNegative && !isSpinning && (
+              <div
+                role="alert"
+                className="w-full rounded-2xl border border-red-300 bg-red-50 px-4 py-2 text-sm font-semibold text-red-700 tabular-nums"
+              >
+                Il te reste {toursToRepay} tour{toursToRepay > 1 ? 's' : ''} à rembourser.
+              </div>
+            )}
+
+            {landedOutcome && !isSpinning && (
+              <div
+                aria-live="polite"
+                className="w-full bg-white border border-slate-200 rounded-2xl px-4 py-3"
+              >
+                <p className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#070E24] leading-snug">
+                  Tu tombes sur {landedOutcome.slice.label}
+                </p>
+                {landedOutcome.mode === 'demo' ? (
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Tour d&apos;essai, gain non crédité.
+                  </p>
+                ) : (
+                  <p
+                    className={`text-sm font-semibold mt-0.5 tabular-nums ${
+                      landedOutcome.slice.toursRewardDelta < 0
+                        ? 'text-red-600'
+                        : landedOutcome.slice.moneyDelta > 0 ||
+                            landedOutcome.slice.pointsDelta > 0 ||
+                            landedOutcome.slice.toursRewardDelta > 0
+                          ? 'text-emerald-700'
+                          : 'text-slate-600'
+                    }`}
+                  >
+                    {landedOutcome.creditSummary}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Single Action Button */}
+            {isConfirmingPayment ? (
+              <button
+                key="btn-confirming"
+                type="button"
+                disabled
+                className="w-full min-h-[54px] px-6 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold opacity-70 cursor-not-allowed"
+              >
+                Confirmation...
               </button>
-            </div>
-          ) : (
-            <div key="btn-pay-repay-wrap" className="w-full flex flex-col items-center gap-2">
-              <p className="text-xs font-medium text-slate-600 tabular-nums">
-                1 tour : 311 FCFA, frais inclus
-              </p>
+            ) : isSpinning || isSubmitting ? (
+              <button
+                key="btn-spinning"
+                type="button"
+                disabled
+                className="w-full min-h-[54px] px-6 rounded-full bg-[#FACC15] text-[#000000] font-display text-base font-bold opacity-70 cursor-not-allowed"
+              >
+                {isSpinning ? 'La roue tourne...' : 'Préparation...'}
+              </button>
+            ) : isAuthenticated && toursRestants > 0 ? (
+              <button
+                key="btn-spin"
+                type="button"
+                onClick={handleSpin}
+                className="w-full min-h-[56px] px-6 rounded-full bg-[#FACC15] text-[#000000] font-display text-base font-extrabold tracking-wide flex flex-col items-center justify-center leading-tight hover:bg-[#EAB308] active:scale-[0.99] cursor-pointer"
+              >
+                <span>TOURNER</span>
+                <span className="text-[11px] font-semibold text-[#070E24] tracking-normal mt-0.5">
+                  {isPaidMode ? 'Tour payant' : 'Tour gratuit démo'}
+                </span>
+              </button>
+            ) : isAuthenticated && toursRestants < 0 ? (
               <button
                 key="btn-pay-repay"
                 type="button"
                 onClick={handleSasPayPayment}
                 disabled={isPaying}
-                className="w-full min-h-[54px] px-8 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer"
+                className="w-full min-h-[56px] px-5 rounded-full bg-[#070E24] text-white font-display text-sm sm:text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer leading-snug"
               >
-                {isPaying ? 'Redirection vers SasPay...' : 'Payer 311 FCFA pour rembourser'}
+                {isPaying
+                  ? 'Redirection vers SasPay...'
+                  : 'Payer 311 FCFA, frais inclus, pour rembourser'}
               </button>
+            ) : (
+              <button
+                key="btn-pay-zero"
+                type="button"
+                onClick={handleSasPayPayment}
+                disabled={isPaying}
+                className="w-full min-h-[56px] px-5 rounded-full bg-[#070E24] text-white font-display text-sm sm:text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer leading-snug"
+              >
+                {isPaying
+                  ? 'Redirection vers SasPay...'
+                  : 'Payer 311 FCFA, frais inclus, pour 1 tour'}
+              </button>
+            )}
+
+            {/* 5. Reassuring line */}
+            <p className="text-xs text-slate-500 leading-snug tabular-nums">
+              Paiement Airtel et MTN MoMo, retrait dès 2 000 FCFA
+            </p>
+          </div>
+        </main>
+      </section>
+
+      {/* BELOW THE FOLD: Visible only when scrolling */}
+      <div className="w-full bg-white border-t border-slate-200">
+        <div className="max-w-3xl mx-auto px-6 py-12 sm:py-16 flex flex-col gap-12">
+          {/* How it works — 3 simple steps */}
+          <section aria-labelledby="how-it-works-title">
+            <h2
+              id="how-it-works-title"
+              className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#070E24] mb-6"
+            >
+              Comment ça marche
+            </h2>
+            <ol className="divide-y divide-slate-100 border-t border-b border-slate-100">
+              <li className="py-4 flex items-baseline gap-4">
+                <span className="font-display text-lg font-extrabold text-[#FACC15] bg-[#070E24] w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 tabular-nums">
+                  1
+                </span>
+                <p className="text-[15px] font-medium text-[#070E24]">
+                  Paie ton tour par MoMo
+                </p>
+              </li>
+              <li className="py-4 flex items-baseline gap-4">
+                <span className="font-display text-lg font-extrabold text-[#FACC15] bg-[#070E24] w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 tabular-nums">
+                  2
+                </span>
+                <p className="text-[15px] font-medium text-[#070E24]">
+                  Tourne la roue et gagne des points
+                </p>
+              </li>
+              <li className="py-4 flex items-baseline gap-4">
+                <span className="font-display text-lg font-extrabold text-[#FACC15] bg-[#070E24] w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 tabular-nums">
+                  3
+                </span>
+                <p className="text-[15px] font-medium text-[#070E24]">
+                  Retire ton argent dès 2 000 FCFA
+                </p>
+              </li>
+            </ol>
+          </section>
+
+          {/* Prize table of every slice */}
+          <section aria-labelledby="prizes-table-title">
+            <h2
+              id="prizes-table-title"
+              className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#070E24] mb-6"
+            >
+              Gains possibles sur la roue
+            </h2>
+            <div className="border border-slate-200 rounded-3xl overflow-hidden">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-[#F8FAFC] border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 sm:px-6 py-3 text-xs font-semibold text-slate-500">
+                      Case
+                    </th>
+                    <th className="px-4 sm:px-6 py-3 text-xs font-semibold text-slate-500">
+                      Effet / Gain
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {WHEEL_SLICES.map((slice) => (
+                    <tr key={slice.id}>
+                      <td className="px-4 sm:px-6 py-3.5 text-sm font-semibold text-[#070E24]">
+                        <span className="inline-flex items-center gap-2.5">
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0 border border-[#070E24]/30"
+                            style={{ backgroundColor: slice.bg }}
+                            aria-hidden="true"
+                          />
+                          <span>{slice.label}</span>
+                        </span>
+                      </td>
+                      <td
+                        className={`px-4 sm:px-6 py-3.5 text-sm tabular-nums ${
+                          slice.toursRewardDelta < 0
+                            ? 'text-red-600 font-medium'
+                            : slice.moneyDelta > 0 ||
+                                slice.pointsDelta > 0 ||
+                                slice.toursRewardDelta > 0
+                              ? 'text-emerald-700 font-medium'
+                              : 'text-slate-500'
+                        }`}
+                      >
+                        {getSliceEffectDescription(slice)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          )}
+          </section>
+
+          {/* Install PWA CTA (auto-hides when installed) */}
+          <div className="max-w-xs">
+            <PWAInstallButton />
+          </div>
 
           {/* Admin-only controls (Fils Tanety only) */}
           {isAdminAccount && (
-            <div className="flex items-center justify-center gap-4 pt-1">
+            <div className="flex items-center gap-5 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 onClick={handleRunSimulation}
@@ -753,8 +891,14 @@ export function WheelScreen({
               </button>
             </div>
           )}
-        </section>
-      </main>
+
+          <footer className="text-xs text-slate-400 flex items-center gap-2">
+            <span>par Filsproduction</span>
+            <span aria-hidden="true">·</span>
+            <span>Fils TSIBA</span>
+          </footer>
+        </div>
+      </div>
 
       {/* Admin 100-Spin Simulation Modal (purely in-memory, zero balance change) */}
       {isAdminAccount && simCounts && (
@@ -821,6 +965,7 @@ export function WheelScreen({
           </div>
         </div>
       )}
+
       {/* Admin-only SasPay Webhook Modal */}
       {isAdminAccount && showWebhookModal && (
         <div

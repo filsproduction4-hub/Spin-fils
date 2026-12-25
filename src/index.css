@@ -35,8 +35,24 @@
   animation: spin-slow 3.5s linear infinite;
 }
 
+@keyframes wheel-idle-pulse {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 10px 24px rgba(7, 14, 36, 0.18));
+  }
+  50% {
+    transform: scale(1.022);
+    filter: drop-shadow(0 14px 30px rgba(250, 204, 21, 0.28));
+  }
+}
+
+.animate-wheel-idle {
+  animation: wheel-idle-pulse 3.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-splash-wheel {
+  .animate-splash-wheel,
+  .animate-wheel-idle {
     animation: none;
   }
 }
