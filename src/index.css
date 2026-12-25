@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-navy-950: #070E24;
+  --color-navy-900: #0E1A3D;
+  --color-navy-800: #172756;
+  --color-fils-yellow: #FACC15;
+  --color-fils-yellow-hover: #EAB308;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #F8FAFC;
+    color: #070E24;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+@keyframes spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-splash-wheel {
+  animation: spin-slow 3.5s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-splash-wheel {
+    animation: none;
+  }
+}

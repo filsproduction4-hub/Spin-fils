@@ -1,0 +1,20 @@
+name = "spin-fils"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
+
+# Non-secret public environment variables only.
+# Add secrets in Cloudflare Dashboard -> Settings -> Variables and Secrets:
+#   - SASPAY_API_KEY
+#   - SASPAY_WEBHOOK_SECRET
+[vars]
+SASPAY_BASE_URL = "https://api.saspay.me"
+FIREBASE_PROJECT_ID = "gen-lang-client-0406492520"
+
+# Optional D1 binding (binding name: DB)
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "spin-fils-db"
+# database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

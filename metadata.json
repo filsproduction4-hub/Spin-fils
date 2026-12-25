@@ -1,0 +1,6 @@
+{
+  "name": "Spin Fils",
+  "description": "Spin Fils par Filsproduction — Tourne la roue, tente ta chance et gagne des récompenses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

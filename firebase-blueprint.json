@@ -1,0 +1,255 @@
+{
+  "entities": {
+    "UserWallet": {
+      "title": "UserWallet",
+      "description": "Profil utilisateur et portefeuille Spin Fils (tours démo, tours payants SasPay, gains FCFA et points Fils).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Identifiant Firebase Auth unique du propriétaire du compte.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nom affiché de l'utilisateur dans l'accueil du portefeuille.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authProvider": {
+          "type": "string",
+          "description": "Méthode d'authentification utilisée à la création du compte.",
+          "enum": ["google", "phone"],
+          "maxLength": 10
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Numéro de téléphone vérifié au format E.164 (un seul compte par numéro).",
+          "minLength": 7,
+          "maxLength": 20,
+          "pattern": "^\\+[1-9][0-9]{5,18}$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Adresse email du compte Google le cas échéant.",
+          "maxLength": 150
+        },
+        "argentGagne": {
+          "type": "number",
+          "description": "Gains cumulés en FCFA (0 FCFA à la création)."
+        },
+        "pointsFils": {
+          "type": "number",
+          "description": "Points de fidélité Fils cumulés (0 points à la création)."
+        },
+        "toursDisponibles": {
+          "type": "number",
+          "description": "Nombre de tours disponibles (initialisé à 2 tours gratuits démo, peut devenir négatif en mode payant)."
+        },
+        "demoSpinsGranted": {
+          "type": "boolean",
+          "description": "Indique que les 2 tours démo gratuits initiaux ont déjà été attribués."
+        },
+        "hasPaidMode": {
+          "type": "boolean",
+          "description": "Passe à true dès le premier paiement SasPay confirmé (active le crédit réel des gains)."
+        },
+        "lastPaymentRef": {
+          "type": "string",
+          "description": "Dernière référence de paiement SasPay créditée atomiquement.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date serveur de création du compte."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date serveur de dernière mise à jour du profil."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "authProvider",
+        "argentGagne",
+        "pointsFils",
+        "toursDisponibles",
+        "demoSpinsGranted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Transaction de paiement SasPay (200 XAF) pour achat de tour ou remboursement, avec verrou d'idempotence.",
+      "type": "object",
+      "properties": {
+        "reference": {
+          "type": "string",
+          "description": "Référence unique générée par le serveur.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Identifiant Firebase Auth du propriétaire.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Identifiant de la session de checkout SasPay.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "amount": {
+          "type": "number",
+          "description": "Montant en XAF (200)."
+        },
+        "currency": {
+          "type": "string",
+          "description": "Devise de paiement (XAF).",
+          "enum": ["XAF"],
+          "maxLength": 3
+        },
+        "motif": {
+          "type": "string",
+          "description": "Motif du paiement : achat de tour ou remboursement.",
+          "enum": ["achat_tour", "remboursement"],
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "description": "Statut de la transaction.",
+          "enum": ["PENDING", "SUCCESS", "FAILED"],
+          "maxLength": 12
+        },
+        "credited": {
+          "type": "boolean",
+          "description": "True uniquement après crédit atomique unique du tour."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date serveur de création."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date serveur de dernière mise à jour."
+        }
+      },
+      "required": [
+        "reference",
+        "userId",
+        "sessionId",
+        "amount",
+        "currency",
+        "motif",
+        "status",
+        "credited",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SpinHistoryEntry": {
+      "title": "SpinHistoryEntry",
+      "description": "Entrée immuable d'historique d'un tour de roue (Démo ou Payant).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Identifiant Firebase Auth du propriétaire.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "description": "Mode du tour effectué.",
+          "enum": ["demo", "paid_test", "paid"],
+          "maxLength": 12
+        },
+        "resultLabel": {
+          "type": "string",
+          "description": "Intitulé de la case obtenue.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "creditSummary": {
+          "type": "string",
+          "description": "Résumé du gain crédité ou non crédité.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date serveur du tour."
+        }
+      },
+      "required": [
+        "userId",
+        "mode",
+        "resultLabel",
+        "creditSummary",
+        "createdAt"
+      ]
+    },
+    "PhoneAccountLock": {
+      "title": "PhoneAccountLock",
+      "description": "Verrou garantissant qu'un numéro de téléphone correspond à un seul compte Spin Fils.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Identifiant Firebase Auth lié à ce numéro.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Numéro de téléphone au format E.164.",
+          "minLength": 7,
+          "maxLength": 20,
+          "pattern": "^\\+[1-9][0-9]{5,18}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date serveur d'enregistrement du numéro."
+        }
+      },
+      "required": ["uid", "phoneNumber", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWallet" },
+      "description": "Portefeuille et profil privé de l'utilisateur indexé par son UID Firebase."
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Transactions SasPay (200 XAF) liées au compte utilisateur."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/SpinHistoryEntry" },
+      "description": "Historique immuable des tours effectués par l'utilisateur."
+    },
+    "/phoneAccounts/{phoneKey}": {
+      "schema": { "$ref": "#/entities/PhoneAccountLock" },
+      "description": "Index immuable d'unicité d'un numéro de téléphone par compte."
+    }
+  }
+}
