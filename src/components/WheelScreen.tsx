@@ -606,7 +606,7 @@ export function WheelScreen({
           {pendingCheckoutUrl && isConfirmingPayment && (
             <div className="w-full rounded-2xl border border-[#070E24]/20 bg-white p-4 flex flex-col gap-3">
               <p className="text-sm text-[#070E24] leading-snug">
-                Ouvre la page sécurisée SasPay pour finaliser ton paiement de 200 FCFA. Cette fenêtre détectera automatiquement la confirmation.
+                Ouvre la page sécurisée SasPay pour finaliser ton paiement (1 tour : 311 FCFA, frais inclus). Cette fenêtre détectera automatiquement la confirmation.
               </p>
               <a
                 href={pendingCheckoutUrl}
@@ -703,25 +703,35 @@ export function WheelScreen({
               </span>
             </button>
           ) : toursRestants === 0 ? (
-            <button
-              key="btn-pay-zero"
-              type="button"
-              onClick={handleSasPayPayment}
-              disabled={isPaying}
-              className="w-full min-h-[54px] px-8 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer"
-            >
-              {isPaying ? 'Redirection vers SasPay...' : 'Payer 200 FCFA'}
-            </button>
+            <div key="btn-pay-zero-wrap" className="w-full flex flex-col items-center gap-2">
+              <p className="text-xs font-medium text-slate-600 tabular-nums">
+                1 tour : 311 FCFA, frais inclus
+              </p>
+              <button
+                key="btn-pay-zero"
+                type="button"
+                onClick={handleSasPayPayment}
+                disabled={isPaying}
+                className="w-full min-h-[54px] px-8 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer"
+              >
+                {isPaying ? 'Redirection vers SasPay...' : 'Payer 311 FCFA'}
+              </button>
+            </div>
           ) : (
-            <button
-              key="btn-pay-repay"
-              type="button"
-              onClick={handleSasPayPayment}
-              disabled={isPaying}
-              className="w-full min-h-[54px] px-8 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer"
-            >
-              {isPaying ? 'Redirection vers SasPay...' : 'Payer 200 FCFA pour rembourser'}
-            </button>
+            <div key="btn-pay-repay-wrap" className="w-full flex flex-col items-center gap-2">
+              <p className="text-xs font-medium text-slate-600 tabular-nums">
+                1 tour : 311 FCFA, frais inclus
+              </p>
+              <button
+                key="btn-pay-repay"
+                type="button"
+                onClick={handleSasPayPayment}
+                disabled={isPaying}
+                className="w-full min-h-[54px] px-8 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer"
+              >
+                {isPaying ? 'Redirection vers SasPay...' : 'Payer 311 FCFA pour rembourser'}
+              </button>
+            </div>
           )}
 
           {/* Admin-only controls (Fils Tanety only) */}

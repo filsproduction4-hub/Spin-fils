@@ -332,7 +332,7 @@ export function WalletScreen({ wallet, onSignOut, onOpenWheel }: WalletScreenPro
             </div>
 
             <p className="text-[15px] text-slate-700 leading-relaxed mb-8 tabular-nums">
-              200 FCFA le tour après la démo. La roue peut donner des tours en plus ou en retirer. Si ton solde de tours devient négatif, tu dois le rembourser avant de pouvoir tourner à nouveau.
+              1 tour : 311 FCFA, frais inclus, après la démo. La roue peut donner des tours en plus ou en retirer. Si ton solde de tours devient négatif, tu dois le rembourser avant de pouvoir tourner à nouveau.
             </p>
 
             <button
