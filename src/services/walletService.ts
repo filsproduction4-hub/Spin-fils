@@ -293,10 +293,25 @@ export interface SasPayCheckoutSession {
   status: PaymentStatus;
 }
 
-function resolveToursFromAmount(amount: number): number {
-  const cents = Math.round(Number(amount) * 100);
-  if (cents === 20000) return 1;
-  if (cents === 31100) return 2;
+function resolveOfferFromRecord(record: {
+  packId?: unknown;
+  amount?: unknown;
+  tours?: unknown;
+}): { packId: PaymentPackId; amount: number; tours: number } {
+  if (record.packId === 'single' || record.packId === 'pack2') {
+    const tours = record.packId === 'pack2' ? 2 : 1;
+    const expectedAmount = record.packId === 'pack2' ? 311 : 200;
+    if (record.tours !== undefined && record.tours !== null) {
+      const parsedTours = Number(record.tours);
+      if (!Number.isFinite(parsedTours) || parsedTours !== tours) {
+        throw new Error('Offre de paiement invalide.');
+      }
+    }
+    return { packId: record.packId, amount: expectedAmount, tours };
+  }
+  const cents = Math.round(Number(record.amount) * 100);
+  if (cents === 20000) return { packId: 'single', amount: 200, tours: 1 };
+  if (cents === 31100) return { packId: 'pack2', amount: 311, tours: 2 };
   throw new Error('Montant de paiement invalide.');
 }
 
@@ -328,15 +343,17 @@ export async function createSasPayCheckoutSession(
     throw new Error('Réponse de paiement invalide.');
   }
 
-  const verifiedAmount = Number(data.amount);
-  const verifiedTours = resolveToursFromAmount(verifiedAmount);
-  const verifiedPackId: PaymentPackId = verifiedAmount === 311 ? 'pack2' : 'single';
+  const offer = resolveOfferFromRecord({
+    packId: data.packId ?? packId,
+    amount: data.amount,
+    tours: data.tours,
+  });
 
   return {
     ...(data as SasPayCheckoutSession),
-    amount: verifiedAmount,
-    tours: verifiedTours,
-    packId: verifiedPackId,
+    amount: offer.amount,
+    tours: offer.tours,
+    packId: offer.packId,
   };
 }
 
@@ -345,18 +362,21 @@ export async function createPendingPaymentDoc(
   session: SasPayCheckoutSession
 ): Promise<void> {
   const path = `users/${uid}/payments/${session.reference}`;
-  const verifiedTours = resolveToursFromAmount(session.amount);
-  const verifiedPackId: PaymentPackId = session.amount === 311 ? 'pack2' : 'single';
+  const offer = resolveOfferFromRecord({
+    packId: session.packId,
+    amount: session.amount,
+    tours: session.tours,
+  });
   try {
     await setDoc(doc(db, 'users', uid, 'payments', session.reference), {
       reference: session.reference.slice(0, BLUEPRINT_CONSTRAINTS.REFERENCE_MAX_LENGTH),
       userId: uid,
       sessionId: session.sessionId.slice(0, BLUEPRINT_CONSTRAINTS.SESSION_ID_MAX_LENGTH),
-      amount: session.amount,
+      amount: offer.amount,
       currency: 'XAF',
       motif: session.motif,
-      packId: verifiedPackId,
-      tours: verifiedTours,
+      packId: offer.packId,
+      tours: offer.tours,
       status: 'PENDING',
       credited: false,
       createdAt: serverTimestamp(),
@@ -438,7 +458,7 @@ export interface CreditPaymentResult {
 export async function creditVerifiedSasPayPayment(
   uid: string,
   reference: string,
-  verifiedAmount?: number
+  verified?: { amount?: number; packId?: PaymentPackId }
 ): Promise<CreditPaymentResult> {
   const userRef = doc(db, 'users', uid);
   const paymentRef = doc(db, 'users', uid, 'payments', reference);
@@ -459,10 +479,20 @@ export async function creditVerifiedSasPayPayment(
         throw new Error('Transaction introuvable.');
       }
       const paymentData = paymentSnap.data() as PaymentRecord;
-      const recordedAmount = Number(paymentData.amount);
-      const toursForRecord = resolveToursFromAmount(recordedAmount);
+      const recordedOffer = resolveOfferFromRecord({
+        packId: paymentData.packId,
+        amount: paymentData.amount,
+        tours: paymentData.tours,
+      });
 
-      if (verifiedAmount !== undefined && Number(verifiedAmount) !== recordedAmount) {
+      if (verified?.packId && verified.packId !== recordedOffer.packId) {
+        throw new Error('Offre de paiement incohérente.');
+      }
+      if (
+        !verified?.packId &&
+        verified?.amount !== undefined &&
+        Number(verified.amount) !== recordedOffer.amount
+      ) {
         throw new Error('Montant de paiement incohérent.');
       }
 
@@ -472,7 +502,7 @@ export async function creditVerifiedSasPayPayment(
           updatedWallet: userData,
           alreadyCredited: true,
           wasNegative: paymentData.motif === 'remboursement',
-          toursCredited: toursForRecord,
+          toursCredited: recordedOffer.tours,
         };
       }
 
@@ -481,7 +511,7 @@ export async function creditVerifiedSasPayPayment(
       }
 
       const wasNegative = userData.toursDisponibles < 0;
-      const nextTours = userData.toursDisponibles + toursForRecord;
+      const nextTours = userData.toursDisponibles + recordedOffer.tours;
 
       transaction.update(paymentRef, {
         status: 'SUCCESS',
@@ -504,14 +534,15 @@ export async function creditVerifiedSasPayPayment(
         },
         alreadyCredited: false,
         wasNegative,
-        toursCredited: toursForRecord,
+        toursCredited: recordedOffer.tours,
       };
     });
   } catch (error) {
     if (
       error instanceof Error &&
       (error.message.includes('Paiement non confirmé') ||
-        error.message.includes('Montant de paiement'))
+        error.message.includes('Montant de paiement') ||
+        error.message.includes('Offre de paiement'))
     ) {
       throw error;
     }

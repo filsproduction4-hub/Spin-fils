@@ -60,6 +60,7 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
   const sasPayPayload: Record<string, unknown> = {
     amount: offer.amountFormatted,
     currency: PAYMENT_CURRENCY,
+    fee_charge_mode: offer.feeChargeMode,
     description,
     return_url: returnUrl,
     metadata: {
@@ -69,6 +70,7 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
       packId: offer.packId,
       tours: String(offer.tours),
       expectedAmount: String(offer.amount),
+      feeChargeMode: offer.feeChargeMode,
     },
   };
 

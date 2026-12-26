@@ -9,7 +9,7 @@ import {
   listAllDocuments,
   runCollectionGroupQuery,
 } from './firestoreRest';
-import { getOfferByAmount, jsonResponse } from './saspay';
+import { jsonResponse, resolveOfferFromRecord } from './saspay';
 import { CloudflareEnv, PaymentPackId, VerifiedFirebaseUser } from './types';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -358,7 +358,11 @@ export async function handleAdminOverviewGet(
       .map((doc) => {
         const owner = userMap.get(doc.data.userId);
         const amount = Number(doc.data.amount) || 200;
-        const matchedOffer = getOfferByAmount(amount);
+        const matchedOffer = resolveOfferFromRecord({
+          packId: doc.data.packId,
+          amount,
+          tours: doc.data.tours,
+        });
         const tours = matchedOffer ? matchedOffer.tours : 1;
         const packId: PaymentPackId = matchedOffer ? matchedOffer.packId : 'single';
         const status = doc.data.status || 'PENDING';
@@ -639,10 +643,14 @@ export async function handleAdminActionPost(
       }
 
       const paymentAmount = Number(paymentDoc.data.amount);
-      const offer = getOfferByAmount(paymentAmount);
+      const offer = resolveOfferFromRecord({
+        packId: paymentDoc.data.packId,
+        amount: paymentAmount,
+        tours: paymentDoc.data.tours,
+      });
       if (!offer) {
         return jsonResponse(
-          { error: `Montant de paiement non reconnu (${paymentAmount} FCFA).` },
+          { error: `Offre de paiement non reconnue (${paymentAmount} FCFA).` },
           400
         );
       }

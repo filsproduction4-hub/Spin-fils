@@ -369,14 +369,14 @@ export function WheelScreen({
       stopLoop();
     };
 
-    const handleConfirmedSuccess = async (verifiedAmount?: number) => {
+    const handleConfirmedSuccess = async (verified?: { amount?: number; packId?: PaymentPackId }) => {
       stopAnimationFrame();
       paymentGuardUntilRef.current = Date.now() + POST_PAYMENT_GUARD_MS;
 
       const creditRes = await creditVerifiedSasPayPayment(
         walletUid,
         candidateRef,
-        verifiedAmount
+        verified
       );
       await markServerPaymentClaimed(candidateRef);
       if (cancelled) return;
@@ -416,7 +416,7 @@ export function WheelScreen({
         if (cancelled) return;
 
         if (statusRes.status === 'SUCCESS') {
-          await handleConfirmedSuccess(statusRes.amount);
+          await handleConfirmedSuccess({ amount: statusRes.amount, packId: statusRes.packId });
           return;
         }
 
@@ -480,8 +480,8 @@ export function WheelScreen({
       if (!validStored || validStored.reference !== candidateRef) {
         saveStoredPendingPayment({ reference: candidateRef, uid: walletUid, startedAt });
       }
-      const recordAmount = Number(record.amount) === 311 ? 311 : 200;
-      setActivePaymentOffer({ amount: recordAmount, tours: recordAmount === 311 ? 2 : 1 });
+      const isPack2 = record.packId === 'pack2' || Number(record.amount) === 311;
+      setActivePaymentOffer({ amount: isPack2 ? 311 : 200, tours: isPack2 ? 2 : 1 });
       setIsConfirmingPayment(true);
       setErrorMessage(null);
       setLandedOutcome(null);

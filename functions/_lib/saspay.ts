@@ -5,6 +5,7 @@ export interface PaymentOffer {
   amount: number;
   amountFormatted: string;
   tours: number;
+  feeChargeMode: 'DEDUCTED';
 }
 
 export const PAYMENT_OFFERS: Record<PaymentPackId, PaymentOffer> = {
@@ -13,12 +14,14 @@ export const PAYMENT_OFFERS: Record<PaymentPackId, PaymentOffer> = {
     amount: 200,
     amountFormatted: '200.00',
     tours: 1,
+    feeChargeMode: 'DEDUCTED',
   },
   pack2: {
     packId: 'pack2',
     amount: 311,
     amountFormatted: '311.00',
     tours: 2,
+    feeChargeMode: 'DEDUCTED',
   },
 };
 
@@ -50,6 +53,31 @@ export function getOfferByAmount(amount: unknown): PaymentOffer | null {
     return PAYMENT_OFFERS.pack2;
   }
   return null;
+}
+
+/**
+ * Resolves the authoritative offer primarily from the packId recorded at payment creation,
+ * falling back strictly to amount only for legacy payments created without packId.
+ */
+export function resolveOfferFromRecord(record: {
+  packId?: unknown;
+  amount?: unknown;
+  tours?: unknown;
+}): PaymentOffer | null {
+  if (record.packId !== undefined && record.packId !== null && record.packId !== '') {
+    if (record.packId !== 'single' && record.packId !== 'pack2') {
+      return null;
+    }
+    const offer = PAYMENT_OFFERS[record.packId];
+    if (record.tours !== undefined && record.tours !== null && String(record.tours).trim() !== '') {
+      const parsedTours = Number(record.tours);
+      if (!Number.isFinite(parsedTours) || parsedTours !== offer.tours) {
+        return null;
+      }
+    }
+    return offer;
+  }
+  return getOfferByAmount(record.amount);
 }
 
 export function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -286,26 +314,21 @@ export async function fetchSasPaySessionStatus(
       const requiredAmount = expectedAmount ?? metadataOffer?.amount;
 
       let amountOk = isMatchingExpectedAmount(data, requiredAmount);
-      const observedOffer =
+      const authoritativeOffer = resolveOfferFromRecord({
+        packId: metadataPackId,
+        amount: data.amount ?? expectedAmount,
+        tours: metadata.tours,
+      });
+      const observedAmountOffer =
         'amount' in data && data.amount !== undefined && data.amount !== null
           ? getOfferByAmount(data.amount)
-          : metadataOffer ?? (expectedAmount !== undefined ? getOfferByAmount(expectedAmount) : null);
+          : null;
 
-      // Strict cross-check: metadata packId and tours must agree with observed payment amount
-      if (amountOk && metadataOffer && observedOffer && metadataOffer.amount !== observedOffer.amount) {
+      if (!authoritativeOffer) {
         amountOk = false;
       }
-      if (
-        amountOk &&
-        observedOffer &&
-        metadata.tours !== undefined &&
-        metadata.tours !== null &&
-        String(metadata.tours).trim() !== ''
-      ) {
-        const metaTours = Number(metadata.tours);
-        if (!Number.isFinite(metaTours) || metaTours !== observedOffer.tours) {
-          amountOk = false;
-        }
+      if (amountOk && metadataOffer && observedAmountOffer && metadataOffer.amount !== observedAmountOffer.amount) {
+        amountOk = false;
       }
 
       const rawStatus = typeof data.status === 'string' ? data.status : undefined;
@@ -313,9 +336,9 @@ export async function fetchSasPaySessionStatus(
         status: normalizeSasPayStatus(rawStatus),
         amountOk,
         rawStatus,
-        amount: observedOffer?.amount,
-        tours: observedOffer?.tours,
-        packId: observedOffer?.packId,
+        amount: authoritativeOffer?.amount,
+        tours: authoritativeOffer?.tours,
+        packId: authoritativeOffer?.packId,
         metadataUid: typeof metadata.uid === 'string' ? metadata.uid.trim() : undefined,
         metadataReference:
           typeof metadata.reference === 'string'

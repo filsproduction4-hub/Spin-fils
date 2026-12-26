@@ -15,6 +15,7 @@ import {
   isMatchingExpectedAmount,
   PAYMENT_CURRENCY,
   PAYMENT_OFFERS,
+  resolveOfferFromRecord,
   resolvePaymentOffer,
 } from './functions/_lib/saspay';
 import { CloudflareEnv, PaymentPackId } from './functions/_lib/types';
@@ -274,25 +275,21 @@ async function fetchSasPaySessionStatus(
       const requiredAmount = expectedAmount ?? metaOffer?.amount;
 
       let amountOk = isMatchingExpectedAmount(data, requiredAmount);
-      const observedOffer =
+      const authoritativeOffer = resolveOfferFromRecord({
+        packId: metaPackId,
+        amount: data.amount ?? expectedAmount,
+        tours: metadata.tours,
+      });
+      const observedAmountOffer =
         'amount' in data && data.amount !== undefined && data.amount !== null
           ? getOfferByAmount(data.amount)
-          : metaOffer ?? (expectedAmount !== undefined ? getOfferByAmount(expectedAmount) : null);
+          : null;
 
-      if (amountOk && metaOffer && observedOffer && metaOffer.amount !== observedOffer.amount) {
+      if (!authoritativeOffer) {
         amountOk = false;
       }
-      if (
-        amountOk &&
-        observedOffer &&
-        metadata.tours !== undefined &&
-        metadata.tours !== null &&
-        String(metadata.tours).trim() !== ''
-      ) {
-        const metaTours = Number(metadata.tours);
-        if (!Number.isFinite(metaTours) || metaTours !== observedOffer.tours) {
-          amountOk = false;
-        }
+      if (amountOk && metaOffer && observedAmountOffer && metaOffer.amount !== observedAmountOffer.amount) {
+        amountOk = false;
       }
 
       const rawStatus = typeof data.status === 'string' ? data.status : undefined;
@@ -300,9 +297,9 @@ async function fetchSasPaySessionStatus(
         status: normalizeSasPayStatus(rawStatus),
         amountOk,
         rawStatus,
-        amount: observedOffer?.amount,
-        tours: observedOffer?.tours,
-        packId: observedOffer?.packId,
+        amount: authoritativeOffer?.amount,
+        tours: authoritativeOffer?.tours,
+        packId: authoritativeOffer?.packId,
       };
     } catch {
       continue;
@@ -491,20 +488,12 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const entryOffer = getOfferByAmount(entry.amount);
-      let amountOk = Boolean(entryOffer) && isMatchingExpectedAmount(data, entryOffer?.amount);
-      if (
-        amountOk &&
-        entryOffer &&
-        metadata.tours !== undefined &&
-        metadata.tours !== null &&
-        String(metadata.tours).trim() !== ''
-      ) {
-        const metaTours = Number(metadata.tours);
-        if (!Number.isFinite(metaTours) || metaTours !== entryOffer.tours) {
-          amountOk = false;
-        }
-      }
+      const entryOffer = resolveOfferFromRecord({
+        packId: entry.packId,
+        amount: entry.amount,
+        tours: entry.tours,
+      });
+      const amountOk = Boolean(entryOffer) && isMatchingExpectedAmount(data, entryOffer?.amount);
 
       let normalizedStatus = normalizeSasPayStatus(data.status, eventHeader || payload.event);
 
@@ -614,6 +603,7 @@ async function startServer(): Promise<void> {
       const sasPayPayload: Record<string, unknown> = {
         amount: offer.amountFormatted,
         currency: PAYMENT_CURRENCY,
+        fee_charge_mode: offer.feeChargeMode,
         description,
         return_url: returnUrl,
         metadata: {
@@ -623,6 +613,7 @@ async function startServer(): Promise<void> {
           packId: offer.packId,
           tours: String(offer.tours),
           expectedAmount: String(offer.amount),
+          feeChargeMode: offer.feeChargeMode,
         },
       };
 
@@ -758,7 +749,12 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const entryOffer = getOfferByAmount(entry.amount) ?? PAYMENT_OFFERS.single;
+      const entryOffer =
+        resolveOfferFromRecord({
+          packId: entry.packId,
+          amount: entry.amount,
+          tours: entry.tours,
+        }) ?? PAYMENT_OFFERS.single;
       if (entry.status === 'PENDING' && getSasPayApiKey()) {
         const verified = await fetchSasPaySessionStatus(entry.sessionId, entryOffer.amount);
         if (!verified.amountOk && verified.status === 'SUCCESS') {

@@ -1,14 +1,13 @@
 import {
   computeHmacSha256Hex,
   fetchSasPaySessionStatus,
-  getOfferByAmount,
   getSasPayApiKey,
   getSasPayWebhookSecret,
   isMatchingExpectedAmount,
   isWebhookPingPayload,
   jsonResponse,
   normalizeSasPayStatus,
-  PAYMENT_OFFERS,
+  resolveOfferFromRecord,
   safeCompareHexSignature,
   WEBHOOK_MAX_SKEW_SECONDS,
 } from '../../_lib/saspay';
@@ -110,36 +109,19 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
     data.metadata && typeof data.metadata === 'object'
       ? (data.metadata as Record<string, unknown>)
       : {};
-  const metaPackId =
-    metadata.packId === 'single' || metadata.packId === 'pack2' ? metadata.packId : undefined;
-  const metaOffer = metaPackId ? PAYMENT_OFFERS[metaPackId] : undefined;
-  const webhookOffer =
-    'amount' in data && data.amount !== undefined && data.amount !== null
-      ? getOfferByAmount(data.amount)
-      : metaOffer ?? null;
+  const webhookOffer = resolveOfferFromRecord({
+    packId: metadata.packId,
+    amount: data.amount,
+    tours: metadata.tours,
+  });
 
-  let amountOk = isMatchingExpectedAmount(data, metaOffer?.amount);
-  if (amountOk && metaOffer && webhookOffer && metaOffer.amount !== webhookOffer.amount) {
-    amountOk = false;
-  }
-  if (
-    amountOk &&
-    webhookOffer &&
-    metadata.tours !== undefined &&
-    metadata.tours !== null &&
-    String(metadata.tours).trim() !== ''
-  ) {
-    const metaTours = Number(metadata.tours);
-    if (!Number.isFinite(metaTours) || metaTours !== webhookOffer.tours) {
-      amountOk = false;
-    }
-  }
+  const amountOk = Boolean(webhookOffer) && isMatchingExpectedAmount(data, webhookOffer?.amount);
 
   let normalizedStatus = normalizeSasPayStatus(data.status, eventHeader || parsedPayload.event);
   let verifiedOffer = webhookOffer;
 
   if ((!amountOk || !webhookOffer) && normalizedStatus === 'SUCCESS') {
-    console.warn('SasPay webhook amount/currency mismatch');
+    console.warn('SasPay webhook offer/amount/currency mismatch');
     return jsonResponse({ received: true, ignored: 'amount_mismatch' }, 200);
   }
 
@@ -148,13 +130,15 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
     if (!verified.amountOk) {
       return jsonResponse({ received: true, ignored: 'api_amount_mismatch' }, 200);
     }
-    if (verified.amount) {
-      const apiOffer = getOfferByAmount(verified.amount);
-      if (!apiOffer || (webhookOffer && apiOffer.amount !== webhookOffer.amount)) {
-        return jsonResponse({ received: true, ignored: 'api_amount_mismatch' }, 200);
-      }
-      verifiedOffer = apiOffer;
+    const apiOffer = resolveOfferFromRecord({
+      packId: verified.metadataPackId ?? verified.packId,
+      amount: verified.amount,
+      tours: verified.tours,
+    });
+    if (!apiOffer || (webhookOffer && apiOffer.packId !== webhookOffer.packId)) {
+      return jsonResponse({ received: true, ignored: 'api_offer_mismatch' }, 200);
     }
+    verifiedOffer = apiOffer;
     if (verified.status === 'FAILED') {
       normalizedStatus = 'FAILED';
     }

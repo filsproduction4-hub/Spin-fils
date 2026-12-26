@@ -830,7 +830,12 @@ export function AdminPanel({
                       </p>
                     ) : (
                       filteredPayments.map((payment) => {
-                        const toursCount = payment.tours === 2 || payment.amount === 311 ? 2 : 1;
+                        const toursCount =
+                          payment.packId === 'pack2' ||
+                          payment.tours === 2 ||
+                          payment.amount === 311
+                            ? 2
+                            : 1;
                         return (
                           <div
                             key={`${payment.userId}_${payment.reference}`}
