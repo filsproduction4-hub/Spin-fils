@@ -18,6 +18,5 @@ export async function onRequestGet(context: CfEventContext): Promise<Response> {
     webhookUrl: `${appUrl}/api/webhooks/saspay`,
     configured: Boolean(getSasPayApiKey(context.env)),
     webhookSecretConfigured: Boolean(getSasPayWebhookSecret(context.env)),
-    databaseConfigured: Boolean(context.env.DB),
   });
 }

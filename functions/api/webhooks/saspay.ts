@@ -1,10 +1,4 @@
 import {
-  findLedgerEntryBySessionId,
-  getLedgerEntry,
-  requireDatabase,
-  updateLedgerStatus,
-} from '../../_lib/ledger';
-import {
   computeHmacSha256Hex,
   fetchSasPaySessionStatus,
   getSasPayApiKey,
@@ -13,7 +7,6 @@ import {
   isWebhookPingPayload,
   jsonResponse,
   normalizeSasPayStatus,
-  REFERENCE_PATTERN,
   safeCompareHexSignature,
   WEBHOOK_MAX_SKEW_SECONDS,
 } from '../../_lib/saspay';
@@ -57,7 +50,7 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
     }
   }
 
-  // Always return 200 OK to harmless ping/verification probes without modifying any payment
+  // Always return 200 OK to harmless ping/verification probes
   if (isWebhookPingPayload(rawText, parsedPayload, eventHeader)) {
     return jsonResponse({ received: true, ok: true, ping: true }, 200);
   }
@@ -102,64 +95,33 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
     return jsonResponse({ error: 'Invalid JSON payload.' }, 400);
   }
 
-  const db = requireDatabase(env);
-  if (!db) {
-    console.error('SasPay webhook verified but D1 binding DB is missing.');
-    return jsonResponse({ error: 'Database binding not configured.' }, 503);
-  }
-
   const data =
     parsedPayload.data && typeof parsedPayload.data === 'object'
       ? (parsedPayload.data as Record<string, unknown>)
       : parsedPayload;
-  const metadata =
-    data.metadata && typeof data.metadata === 'object'
-      ? (data.metadata as Record<string, unknown>)
-      : {};
 
-  const candidateReference = String(
-    metadata.reference || data.external_reference || data.reference || ''
-  ).trim();
-  const candidateSessionId = String(
+  const sessionId = String(
     data.checkout_session_id || data.session_id || data.id || ''
   ).trim();
-
-  let entry = null;
-  if (candidateReference && REFERENCE_PATTERN.test(candidateReference)) {
-    entry = await getLedgerEntry(db, candidateReference);
-  }
-  if (!entry && candidateSessionId) {
-    entry = await findLedgerEntryBySessionId(db, candidateSessionId);
-  }
-
-  if (!entry) {
-    return jsonResponse({ received: true, matched: false }, 200);
-  }
 
   const amountOk = isMatchingExpectedAmount(data);
   let normalizedStatus = normalizeSasPayStatus(data.status, eventHeader || parsedPayload.event);
 
   if (!amountOk && normalizedStatus === 'SUCCESS') {
-    console.warn(`SasPay webhook amount/currency mismatch for reference ${entry.reference}`);
-    return jsonResponse({ received: true, matched: true, ignored: 'amount_mismatch' }, 200);
+    console.warn('SasPay webhook amount/currency mismatch');
+    return jsonResponse({ received: true, ignored: 'amount_mismatch' }, 200);
   }
 
-  // Double-check live status from SasPay API before confirming SUCCESS
-  if (normalizedStatus === 'SUCCESS' && getSasPayApiKey(env)) {
-    const verified = await fetchSasPaySessionStatus(entry.sessionId, env);
+  if (normalizedStatus === 'SUCCESS' && sessionId && getSasPayApiKey(env)) {
+    const verified = await fetchSasPaySessionStatus(sessionId, env);
     if (!verified.amountOk) {
-      console.warn(`SasPay API amount/currency mismatch for reference ${entry.reference}`);
-      return jsonResponse({ received: true, matched: true, ignored: 'api_amount_mismatch' }, 200);
+      return jsonResponse({ received: true, ignored: 'api_amount_mismatch' }, 200);
     }
     if (verified.status === 'FAILED') {
       normalizedStatus = 'FAILED';
     }
   }
 
-  await updateLedgerStatus(db, entry, normalizedStatus, {
-    webhookEvent: eventHeader || String(parsedPayload.event || ''),
-    webhookReceivedAt: new Date().toISOString(),
-  });
-
-  return jsonResponse({ received: true, matched: true }, 200);
+  // Final single-credit update is confirmed against SasPay API and committed atomically in Firebase Firestore
+  return jsonResponse({ received: true, verified: true, status: normalizedStatus }, 200);
 }

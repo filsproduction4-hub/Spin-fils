@@ -1,5 +1,4 @@
 import { verifyFirebaseRequestUser } from '../../_lib/firebaseAuth';
-import { createLedgerEntry, requireDatabase } from '../../_lib/ledger';
 import {
   generatePaymentReference,
   getSasPayApiKey,
@@ -30,14 +29,6 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
     return jsonResponse({ error: 'Motif de paiement invalide.' }, 400);
   }
   const motif: PaymentMotif = motifRaw;
-
-  const db = requireDatabase(context.env);
-  if (!db) {
-    return jsonResponse(
-      { error: 'Base Cloudflare D1 (binding DB) non configurée.' },
-      503
-    );
-  }
 
   const apiKey = getSasPayApiKey(context.env);
   if (!apiKey) {
@@ -130,15 +121,7 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
       return jsonResponse({ error: 'Réponse de session SasPay incomplète.' }, 502);
     }
 
-    await createLedgerEntry(db, {
-      reference,
-      sessionId,
-      uid: user.uid,
-      motif,
-      amount: PAYMENT_AMOUNT_XAF,
-      currency: PAYMENT_CURRENCY,
-    });
-
+    // Pending transaction is persisted directly in Firebase Firestore by the client
     return jsonResponse(
       {
         reference,

@@ -8,6 +8,7 @@ import {
   creditVerifiedSasPayPayment,
   executeWheelSpin,
   fetchPaymentConfig,
+  fetchPaymentRecord,
   markSasPayPaymentFailed,
   markServerPaymentClaimed,
   PaymentConfigResponse,
@@ -200,11 +201,13 @@ export function WheelScreen({
       activePollingRef.current = null;
     };
 
+    let resolvedSessionId: string | undefined;
+
     const pollStatus = async () => {
       if (cancelled) return;
 
       try {
-        const statusRes = await checkSasPayPaymentStatus(candidateRef);
+        const statusRes = await checkSasPayPaymentStatus(candidateRef, resolvedSessionId);
         if (cancelled) return;
 
         if (statusRes.status === 'SUCCESS') {
@@ -242,12 +245,16 @@ export function WheelScreen({
           return;
         }
       } catch (error) {
-        if (error instanceof Error && error.message.includes('Transaction introuvable')) {
+        if (
+          error instanceof Error &&
+          (error.message.includes('Transaction introuvable') ||
+            error.message.includes('Session de paiement introuvable'))
+        ) {
           if (cancelled) return;
           cleanupPendingRef();
           setIsConfirmingPayment(false);
           setPaymentMessage(null);
-          setErrorMessage('Paiement non confirmé.');
+          setErrorMessage(urlRef ? 'Paiement non confirmé.' : null);
           activePollingRef.current = null;
           return;
         }
@@ -262,11 +269,26 @@ export function WheelScreen({
       timeoutId = window.setTimeout(pollStatus, POLL_INTERVAL_MS);
     };
 
-    setIsConfirmingPayment(true);
-    setErrorMessage(null);
-    setLandedOutcome(null);
-    setPaymentMessage('Confirmation du paiement en cours...');
-    void pollStatus();
+    const startVerification = async () => {
+      const record = await fetchPaymentRecord(walletUid, candidateRef);
+      if (cancelled) return;
+
+      // If no Firestore record exists or it was already resolved, clean up silently
+      if (!record || record.credited || record.status !== 'PENDING') {
+        cleanupPendingRef();
+        activePollingRef.current = null;
+        return;
+      }
+
+      resolvedSessionId = record.sessionId;
+      setIsConfirmingPayment(true);
+      setErrorMessage(null);
+      setLandedOutcome(null);
+      setPaymentMessage('Confirmation du paiement en cours...');
+      void pollStatus();
+    };
+
+    void startVerification();
 
     return () => {
       cancelled = true;

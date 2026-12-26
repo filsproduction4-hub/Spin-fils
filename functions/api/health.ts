@@ -1,10 +1,8 @@
 import { jsonResponse } from '../_lib/saspay';
-import { CfEventContext } from '../_lib/types';
 
-export async function onRequestGet(context: CfEventContext): Promise<Response> {
+export async function onRequestGet(): Promise<Response> {
   return jsonResponse({
     ok: true,
-    runtime: 'cloudflare-pages',
-    databaseConfigured: Boolean(context.env.DB),
+    runtime: 'cloudflare-workers',
   });
 }

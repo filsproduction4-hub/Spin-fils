@@ -1,12 +1,13 @@
 import { verifyFirebaseRequestUser } from '../../../_lib/firebaseAuth';
-import { getLedgerEntry, requireDatabase, updateLedgerStatus } from '../../../_lib/ledger';
 import {
   fetchSasPaySessionStatus,
   getSasPayApiKey,
   jsonResponse,
+  PAYMENT_AMOUNT_XAF,
+  PAYMENT_CURRENCY,
   REFERENCE_PATTERN,
 } from '../../../_lib/saspay';
-import { CfEventContext } from '../../../_lib/types';
+import { CfEventContext, PaymentMotif, PaymentStatus } from '../../../_lib/types';
 
 export async function onRequestGet(
   context: CfEventContext<{ reference: string }>
@@ -21,36 +22,45 @@ export async function onRequestGet(
     return jsonResponse({ error: 'Référence de paiement invalide.' }, 400);
   }
 
-  const db = requireDatabase(context.env);
-  if (!db) {
-    return jsonResponse({ error: 'Base Cloudflare D1 (binding DB) non configurée.' }, 503);
+  const url = new URL(context.request.url);
+  const sessionId = (url.searchParams.get('session_id') || '').trim().slice(0, 128);
+  if (!sessionId) {
+    return jsonResponse({ error: 'Session de paiement introuvable.' }, 404);
   }
 
-  let entry = await getLedgerEntry(db, reference);
-  if (!entry) {
-    return jsonResponse({ error: 'Transaction introuvable.' }, 404);
+  if (!getSasPayApiKey(context.env)) {
+    return jsonResponse(
+      { error: 'Le paiement SasPay n’est pas encore configuré (clé SASPAY_API_KEY manquante).' },
+      503
+    );
   }
 
-  if (entry.uid !== user.uid) {
+  const verified = await fetchSasPaySessionStatus(sessionId, context.env);
+
+  // Verify session ownership and reference against SasPay metadata when provided
+  if (verified.metadataUid && verified.metadataUid !== user.uid) {
     return jsonResponse({ error: 'Accès refusé à cette transaction.' }, 403);
   }
-
-  if (entry.status === 'PENDING' && getSasPayApiKey(context.env)) {
-    const verified = await fetchSasPaySessionStatus(entry.sessionId, context.env);
-    if (!verified.amountOk && verified.status === 'SUCCESS') {
-      console.warn(`SasPay status amount/currency mismatch for reference ${entry.reference}`);
-    } else if (verified.status !== 'PENDING') {
-      entry = await updateLedgerStatus(db, entry, verified.status);
-    }
+  if (verified.metadataReference && verified.metadataReference !== reference) {
+    return jsonResponse({ error: 'Référence de paiement incohérente.' }, 403);
   }
 
+  let status: PaymentStatus = verified.status;
+  if (!verified.amountOk && status === 'SUCCESS') {
+    console.warn(`SasPay status amount/currency mismatch for reference ${reference}`);
+    status = 'PENDING';
+  }
+
+  const motif: PaymentMotif =
+    verified.metadataMotif === 'remboursement' ? 'remboursement' : 'achat_tour';
+
   return jsonResponse({
-    reference: entry.reference,
-    sessionId: entry.sessionId,
-    motif: entry.motif,
-    amount: entry.amount,
-    currency: entry.currency,
-    status: entry.status,
-    claimed: entry.claimed,
+    reference,
+    sessionId,
+    motif,
+    amount: PAYMENT_AMOUNT_XAF,
+    currency: PAYMENT_CURRENCY,
+    status,
+    claimed: false,
   });
 }

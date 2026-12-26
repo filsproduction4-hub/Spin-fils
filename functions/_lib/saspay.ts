@@ -164,10 +164,19 @@ export function safeCompareHexSignature(received: string, expected: string): boo
   return diff === 0;
 }
 
+export interface SasPaySessionVerification {
+  status: PaymentStatus;
+  amountOk: boolean;
+  rawStatus?: string;
+  metadataUid?: string;
+  metadataReference?: string;
+  metadataMotif?: string;
+}
+
 export async function fetchSasPaySessionStatus(
   sessionId: string,
   env: CloudflareEnv
-): Promise<{ status: PaymentStatus; amountOk: boolean; rawStatus?: string }> {
+): Promise<SasPaySessionVerification> {
   const apiKey = getSasPayApiKey(env);
   if (!apiKey) {
     return { status: 'PENDING', amountOk: true };
@@ -201,12 +210,25 @@ export async function fetchSasPaySessionStatus(
           ? (body.data as Record<string, unknown>)
           : body;
 
+      const metadata =
+        data && typeof data.metadata === 'object' && data.metadata !== null
+          ? (data.metadata as Record<string, unknown>)
+          : {};
+
       const amountOk = isMatchingExpectedAmount(data);
       const rawStatus = typeof data.status === 'string' ? data.status : undefined;
       return {
         status: normalizeSasPayStatus(rawStatus),
         amountOk,
         rawStatus,
+        metadataUid: typeof metadata.uid === 'string' ? metadata.uid.trim() : undefined,
+        metadataReference:
+          typeof metadata.reference === 'string'
+            ? metadata.reference.trim()
+            : typeof data.external_reference === 'string'
+              ? data.external_reference.trim()
+              : undefined,
+        metadataMotif: typeof metadata.motif === 'string' ? metadata.motif.trim() : undefined,
       };
     } catch {
       continue;

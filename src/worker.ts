@@ -41,7 +41,7 @@ async function handleApiRequest(request: Request, env: CloudflareEnv, pathname: 
   // Health check
   if (normalizedPath === '/api/health') {
     if (method === 'GET') {
-      return onHealthGet(makeContext(request, env, {}));
+      return onHealthGet();
     }
     return methodNotAllowed(['GET']);
   }

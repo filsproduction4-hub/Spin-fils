@@ -341,11 +341,28 @@ export interface SasPayStatusResponse {
   claimed: boolean;
 }
 
-export async function checkSasPayPaymentStatus(
+export async function fetchPaymentRecord(
+  uid: string,
   reference: string
+): Promise<PaymentRecord | null> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'payments', reference));
+    if (!snap.exists()) {
+      return null;
+    }
+    return snap.data() as PaymentRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function checkSasPayPaymentStatus(
+  reference: string,
+  sessionId?: string
 ): Promise<SasPayStatusResponse> {
   const headers = await getAuthHeaders();
-  const response = await fetch(`/api/payments/status/${encodeURIComponent(reference)}`, {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+  const response = await fetch(`/api/payments/status/${encodeURIComponent(reference)}${query}`, {
     method: 'GET',
     headers,
   });
