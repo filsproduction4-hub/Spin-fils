@@ -16,6 +16,7 @@ import {
   AuthProviderType,
   BLUEPRINT_CONSTRAINTS,
   PaymentMotif,
+  PaymentPackId,
   PaymentRecord,
   PaymentStatus,
   SpinMode,
@@ -285,19 +286,29 @@ export interface SasPayCheckoutSession {
   sessionId: string;
   checkoutUrl: string;
   motif: PaymentMotif;
+  packId: PaymentPackId;
+  tours: number;
   amount: number;
   currency: 'XAF';
   status: PaymentStatus;
 }
 
+function resolveToursFromAmount(amount: number): number {
+  const cents = Math.round(Number(amount) * 100);
+  if (cents === 20000) return 1;
+  if (cents === 31100) return 2;
+  throw new Error('Montant de paiement invalide.');
+}
+
 export async function createSasPayCheckoutSession(
-  motif: PaymentMotif
+  motif: PaymentMotif,
+  packId: PaymentPackId = 'single'
 ): Promise<SasPayCheckoutSession> {
   const headers = await getAuthHeaders();
   const response = await fetch('/api/payments/create-session', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ motif }),
+    body: JSON.stringify({ motif, packId }),
   });
 
   const data = (await response.json().catch(() => ({}))) as Partial<SasPayCheckoutSession> & {
@@ -317,7 +328,16 @@ export async function createSasPayCheckoutSession(
     throw new Error('Réponse de paiement invalide.');
   }
 
-  return data as SasPayCheckoutSession;
+  const verifiedAmount = Number(data.amount);
+  const verifiedTours = resolveToursFromAmount(verifiedAmount);
+  const verifiedPackId: PaymentPackId = verifiedAmount === 311 ? 'pack2' : 'single';
+
+  return {
+    ...(data as SasPayCheckoutSession),
+    amount: verifiedAmount,
+    tours: verifiedTours,
+    packId: verifiedPackId,
+  };
 }
 
 export async function createPendingPaymentDoc(
@@ -325,14 +345,18 @@ export async function createPendingPaymentDoc(
   session: SasPayCheckoutSession
 ): Promise<void> {
   const path = `users/${uid}/payments/${session.reference}`;
+  const verifiedTours = resolveToursFromAmount(session.amount);
+  const verifiedPackId: PaymentPackId = session.amount === 311 ? 'pack2' : 'single';
   try {
     await setDoc(doc(db, 'users', uid, 'payments', session.reference), {
       reference: session.reference.slice(0, BLUEPRINT_CONSTRAINTS.REFERENCE_MAX_LENGTH),
       userId: uid,
       sessionId: session.sessionId.slice(0, BLUEPRINT_CONSTRAINTS.SESSION_ID_MAX_LENGTH),
-      amount: 200,
+      amount: session.amount,
       currency: 'XAF',
       motif: session.motif,
+      packId: verifiedPackId,
+      tours: verifiedTours,
       status: 'PENDING',
       credited: false,
       createdAt: serverTimestamp(),
@@ -347,6 +371,8 @@ export interface SasPayStatusResponse {
   reference: string;
   sessionId: string;
   motif: PaymentMotif;
+  packId?: PaymentPackId;
+  tours?: number;
   amount: number;
   currency: 'XAF';
   status: PaymentStatus;
@@ -406,11 +432,13 @@ export interface CreditPaymentResult {
   updatedWallet: UserWallet;
   alreadyCredited: boolean;
   wasNegative: boolean;
+  toursCredited: number;
 }
 
 export async function creditVerifiedSasPayPayment(
   uid: string,
-  reference: string
+  reference: string,
+  verifiedAmount?: number
 ): Promise<CreditPaymentResult> {
   const userRef = doc(db, 'users', uid);
   const paymentRef = doc(db, 'users', uid, 'payments', reference);
@@ -431,6 +459,12 @@ export async function creditVerifiedSasPayPayment(
         throw new Error('Transaction introuvable.');
       }
       const paymentData = paymentSnap.data() as PaymentRecord;
+      const recordedAmount = Number(paymentData.amount);
+      const toursForRecord = resolveToursFromAmount(recordedAmount);
+
+      if (verifiedAmount !== undefined && Number(verifiedAmount) !== recordedAmount) {
+        throw new Error('Montant de paiement incohérent.');
+      }
 
       // Single-credit guarantee: if already credited, return current wallet untouched
       if (paymentData.credited || paymentData.status === 'SUCCESS') {
@@ -438,6 +472,7 @@ export async function creditVerifiedSasPayPayment(
           updatedWallet: userData,
           alreadyCredited: true,
           wasNegative: paymentData.motif === 'remboursement',
+          toursCredited: toursForRecord,
         };
       }
 
@@ -446,7 +481,7 @@ export async function creditVerifiedSasPayPayment(
       }
 
       const wasNegative = userData.toursDisponibles < 0;
-      const nextTours = userData.toursDisponibles + 1;
+      const nextTours = userData.toursDisponibles + toursForRecord;
 
       transaction.update(paymentRef, {
         status: 'SUCCESS',
@@ -469,10 +504,15 @@ export async function creditVerifiedSasPayPayment(
         },
         alreadyCredited: false,
         wasNegative,
+        toursCredited: toursForRecord,
       };
     });
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Paiement non confirmé')) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Paiement non confirmé') ||
+        error.message.includes('Montant de paiement'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/payments/${reference}`);

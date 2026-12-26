@@ -13,7 +13,7 @@ import {
   markSasPayPaymentFailed,
   markServerPaymentClaimed,
 } from '../services/walletService';
-import { BLUEPRINT_CONSTRAINTS, SpinMode, UserWallet } from '../types';
+import { BLUEPRINT_CONSTRAINTS, PaymentPackId, SpinMode, UserWallet } from '../types';
 import {
   pickWeightedSliceIndex,
   randomUnit,
@@ -106,6 +106,7 @@ export function WheelScreen({
   const [isSpinning, setIsSpinning] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isPaying, setIsPaying] = useState(false);
+  const [payingPackId, setPayingPackId] = useState<PaymentPackId | null>(null);
   const [isConfirmingPayment, setIsConfirmingPayment] = useState(false);
   const [frozenWallet, setFrozenWallet] = useState<UserWallet | null>(null);
   const [landedOutcome, setLandedOutcome] = useState<LandedOutcome | null>(null);
@@ -113,6 +114,7 @@ export function WheelScreen({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingCheckoutUrl, setPendingCheckoutUrl] = useState<string | null>(null);
   const [activePaymentRef, setActivePaymentRef] = useState<string | null>(null);
+  const [activePaymentOffer, setActivePaymentOffer] = useState<{ amount: number; tours: number } | null>(null);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [withdrawalsModalMode, setWithdrawalsModalMode] = useState<'request' | 'list' | null>(null);
   const [showPointsUnavailable, setShowPointsUnavailable] = useState(false);
@@ -244,6 +246,7 @@ export function WheelScreen({
       clearPaymentRefFromUrl();
       setPendingCheckoutUrl(null);
       setActivePaymentRef(null);
+      setActivePaymentOffer(null);
       try {
         window.localStorage.removeItem(storageKey);
       } catch {
@@ -274,7 +277,11 @@ export function WheelScreen({
           stopAnimationFrame();
           paymentGuardUntilRef.current = Date.now() + POST_PAYMENT_GUARD_MS;
 
-          const creditRes = await creditVerifiedSasPayPayment(walletUid, candidateRef);
+          const creditRes = await creditVerifiedSasPayPayment(
+            walletUid,
+            candidateRef,
+            statusRes.amount
+          );
           await markServerPaymentClaimed(candidateRef);
           if (cancelled) return;
 
@@ -293,7 +300,11 @@ export function WheelScreen({
                 setPaymentMessage('Remboursement confirmé.');
               }
             } else {
-              setPaymentMessage('Paiement confirmé, +1 tour.');
+              setPaymentMessage(
+                creditRes.toursCredited === 2
+                  ? 'Paiement confirmé, +2 tours.'
+                  : 'Paiement confirmé, +1 tour.'
+              );
             }
           }
           activePollingRef.current = null;
@@ -341,6 +352,8 @@ export function WheelScreen({
       }
 
       resolvedSessionId = record.sessionId;
+      const recordAmount = Number(record.amount) === 311 ? 311 : 200;
+      setActivePaymentOffer({ amount: recordAmount, tours: recordAmount === 311 ? 2 : 1 });
       setIsConfirmingPayment(true);
       setErrorMessage(null);
       setLandedOutcome(null);
@@ -462,7 +475,10 @@ export function WheelScreen({
     }
   };
 
-  const handleSasPayPayment = async (event: MouseEvent<HTMLButtonElement>) => {
+  const handleSasPayPayment = async (
+    event: MouseEvent<HTMLButtonElement>,
+    packId: PaymentPackId
+  ) => {
     if (!event.isTrusted) return;
     if (!wallet) {
       setErrorMessage("Connecte-toi d'abord pour acheter un tour.");
@@ -479,9 +495,10 @@ export function WheelScreen({
     setPaymentMessage(null);
     setLandedOutcome(null);
     setIsPaying(true);
+    setPayingPackId(packId);
 
     try {
-      const session = await createSasPayCheckoutSession(motif);
+      const session = await createSasPayCheckoutSession(motif, packId);
       await createPendingPaymentDoc(wallet.uid, session);
 
       try {
@@ -503,7 +520,9 @@ export function WheelScreen({
       if (isEmbedded) {
         setPendingCheckoutUrl(session.checkoutUrl);
         setActivePaymentRef(session.reference);
+        setActivePaymentOffer({ amount: session.amount, tours: session.tours });
         setIsPaying(false);
+        setPayingPackId(null);
         return;
       }
 
@@ -511,8 +530,10 @@ export function WheelScreen({
       window.location.assign(session.checkoutUrl);
     } catch (error) {
       setIsPaying(false);
+      setPayingPackId(null);
       setPendingCheckoutUrl(null);
       setActivePaymentRef(null);
+      setActivePaymentOffer(null);
       if (error instanceof Error && error.message) {
         setErrorMessage(error.message);
       } else {
@@ -836,7 +857,11 @@ export function WheelScreen({
             {pendingCheckoutUrl && isConfirmingPayment && (
               <div className="w-full rounded-2xl border border-[#070E24]/20 bg-white p-3.5 flex flex-col gap-2.5">
                 <p className="text-xs sm:text-sm text-[#070E24] leading-snug">
-                  Ouvre la page sécurisée SasPay pour finaliser ton paiement (1 tour : 311 FCFA, frais inclus). Cette fenêtre détectera automatiquement la confirmation.
+                  Ouvre la page sécurisée SasPay pour finaliser ton paiement (
+                  {activePaymentOffer?.tours === 2
+                    ? '2 tours : 311 FCFA'
+                    : '1 tour : 200 FCFA'}
+                  ). Cette fenêtre détectera automatiquement la confirmation.
                 </p>
                 <a
                   href={pendingCheckoutUrl}
@@ -933,29 +958,87 @@ export function WheelScreen({
                 </span>
               </button>
             ) : isAuthenticated && toursRestants < 0 ? (
-              <button
-                key="btn-pay-repay"
-                type="button"
-                onClick={handleSasPayPayment}
-                disabled={isPaying}
-                className="w-full min-h-[56px] px-5 rounded-full bg-[#070E24] text-white font-display text-sm sm:text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer leading-snug"
-              >
-                {isPaying
-                  ? 'Redirection vers SasPay...'
-                  : 'Payer 311 FCFA, frais inclus, pour rembourser'}
-              </button>
+              <div className="w-full grid grid-cols-2 gap-2.5">
+                <button
+                  key="btn-pay-repay-single"
+                  type="button"
+                  onClick={(e) => void handleSasPayPayment(e, 'single')}
+                  disabled={isPaying}
+                  className="min-h-[68px] px-3 py-2.5 rounded-2xl bg-[#070E24] text-white font-display flex flex-col items-center justify-center leading-tight hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer"
+                >
+                  {isPaying && payingPackId === 'single' ? (
+                    <span className="text-xs font-bold">Redirection...</span>
+                  ) : (
+                    <>
+                      <span className="text-xs font-semibold text-white/85">Rembourser 1 tour</span>
+                      <span className="text-base font-extrabold tabular-nums mt-0.5">200 F</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  key="btn-pay-repay-pack2"
+                  type="button"
+                  onClick={(e) => void handleSasPayPayment(e, 'pack2')}
+                  disabled={isPaying}
+                  className="min-h-[68px] px-3 py-2.5 rounded-2xl bg-[#FACC15] text-[#000000] border border-[#070E24]/15 font-display flex flex-col items-center justify-center leading-tight hover:bg-[#EAB308] disabled:opacity-60 cursor-pointer"
+                >
+                  {isPaying && payingPackId === 'pack2' ? (
+                    <span className="text-xs font-bold">Redirection...</span>
+                  ) : (
+                    <>
+                      <span className="text-xs font-bold">Pack 2 tours</span>
+                      <span className="flex items-baseline gap-1.5 mt-0.5 tabular-nums">
+                        <span className="text-base font-extrabold">311 F</span>
+                        <span className="text-[11px] line-through opacity-60">400 F</span>
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#070E24]/80 tabular-nums">
+                        Économise 89 F
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
             ) : (
-              <button
-                key="btn-pay-zero"
-                type="button"
-                onClick={handleSasPayPayment}
-                disabled={isPaying}
-                className="w-full min-h-[56px] px-5 rounded-full bg-[#070E24] text-white font-display text-sm sm:text-[15px] font-bold hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer leading-snug"
-              >
-                {isPaying
-                  ? 'Redirection vers SasPay...'
-                  : 'Payer 311 FCFA, frais inclus, pour 1 tour'}
-              </button>
+              <div className="w-full grid grid-cols-2 gap-2.5">
+                <button
+                  key="btn-pay-single"
+                  type="button"
+                  onClick={(e) => void handleSasPayPayment(e, 'single')}
+                  disabled={isPaying}
+                  className="min-h-[68px] px-3 py-2.5 rounded-2xl bg-[#070E24] text-white font-display flex flex-col items-center justify-center leading-tight hover:bg-[#0E1A3D] disabled:opacity-60 cursor-pointer"
+                >
+                  {isPaying && payingPackId === 'single' ? (
+                    <span className="text-xs font-bold">Redirection...</span>
+                  ) : (
+                    <>
+                      <span className="text-xs font-semibold text-white/85">1 tour</span>
+                      <span className="text-base font-extrabold tabular-nums mt-0.5">200 F</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  key="btn-pay-pack2"
+                  type="button"
+                  onClick={(e) => void handleSasPayPayment(e, 'pack2')}
+                  disabled={isPaying}
+                  className="min-h-[68px] px-3 py-2.5 rounded-2xl bg-[#FACC15] text-[#000000] border border-[#070E24]/15 font-display flex flex-col items-center justify-center leading-tight hover:bg-[#EAB308] disabled:opacity-60 cursor-pointer"
+                >
+                  {isPaying && payingPackId === 'pack2' ? (
+                    <span className="text-xs font-bold">Redirection...</span>
+                  ) : (
+                    <>
+                      <span className="text-xs font-bold">Pack 2 tours</span>
+                      <span className="flex items-baseline gap-1.5 mt-0.5 tabular-nums">
+                        <span className="text-base font-extrabold">311 F</span>
+                        <span className="text-[11px] line-through opacity-60">400 F</span>
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#070E24]/80 tabular-nums">
+                        Économise 89 F
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
             )}
 
             {/* 5. Reassuring line */}

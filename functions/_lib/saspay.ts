@@ -1,9 +1,56 @@
-import { CloudflareEnv, PaymentStatus } from './types';
+import { CloudflareEnv, PaymentPackId, PaymentStatus } from './types';
 
-export const PAYMENT_AMOUNT_XAF = 200;
+export interface PaymentOffer {
+  packId: PaymentPackId;
+  amount: number;
+  amountFormatted: string;
+  tours: number;
+}
+
+export const PAYMENT_OFFERS: Record<PaymentPackId, PaymentOffer> = {
+  single: {
+    packId: 'single',
+    amount: 200,
+    amountFormatted: '200.00',
+    tours: 1,
+  },
+  pack2: {
+    packId: 'pack2',
+    amount: 311,
+    amountFormatted: '311.00',
+    tours: 2,
+  },
+};
+
+export const PAYMENT_AMOUNT_XAF = PAYMENT_OFFERS.single.amount;
 export const PAYMENT_CURRENCY = 'XAF' as const;
 export const WEBHOOK_MAX_SKEW_SECONDS = 300;
 export const REFERENCE_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+
+export function resolvePaymentOffer(rawPackId: unknown): PaymentOffer | null {
+  if (rawPackId === undefined || rawPackId === null || rawPackId === '') {
+    return PAYMENT_OFFERS.single;
+  }
+  if (rawPackId === 'single' || rawPackId === 'pack2') {
+    return PAYMENT_OFFERS[rawPackId];
+  }
+  return null;
+}
+
+export function getOfferByAmount(amount: unknown): PaymentOffer | null {
+  const parsed = Number(amount);
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  const cents = Math.round(parsed * 100);
+  if (cents === PAYMENT_OFFERS.single.amount * 100) {
+    return PAYMENT_OFFERS.single;
+  }
+  if (cents === PAYMENT_OFFERS.pack2.amount * 100) {
+    return PAYMENT_OFFERS.pack2;
+  }
+  return null;
+}
 
 export function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -67,17 +114,28 @@ export function normalizeSasPayStatus(rawStatus: unknown, rawEvent?: unknown): P
   return 'PENDING';
 }
 
-export function isMatchingExpectedAmount(payload: Record<string, unknown>): boolean {
+export function isMatchingExpectedAmount(
+  payload: Record<string, unknown>,
+  expectedAmount?: number
+): boolean {
   if ('currency' in payload && payload.currency !== undefined && payload.currency !== null) {
     if (String(payload.currency).trim().toUpperCase() !== PAYMENT_CURRENCY) {
       return false;
     }
   }
   if ('amount' in payload && payload.amount !== undefined && payload.amount !== null) {
-    const parsedAmount = Number(payload.amount);
-    if (!Number.isFinite(parsedAmount) || Math.round(parsedAmount * 100) !== PAYMENT_AMOUNT_XAF * 100) {
+    const observedOffer = getOfferByAmount(payload.amount);
+    if (!observedOffer) {
       return false;
     }
+    if (expectedAmount !== undefined) {
+      const expectedOffer = getOfferByAmount(expectedAmount);
+      if (!expectedOffer || observedOffer.amount !== expectedOffer.amount) {
+        return false;
+      }
+    }
+  } else if (expectedAmount !== undefined && !getOfferByAmount(expectedAmount)) {
+    return false;
   }
   return true;
 }
@@ -168,14 +226,19 @@ export interface SasPaySessionVerification {
   status: PaymentStatus;
   amountOk: boolean;
   rawStatus?: string;
+  amount?: number;
+  tours?: number;
+  packId?: PaymentPackId;
   metadataUid?: string;
   metadataReference?: string;
   metadataMotif?: string;
+  metadataPackId?: PaymentPackId;
 }
 
 export async function fetchSasPaySessionStatus(
   sessionId: string,
-  env: CloudflareEnv
+  env: CloudflareEnv,
+  expectedAmount?: number
 ): Promise<SasPaySessionVerification> {
   const apiKey = getSasPayApiKey(env);
   if (!apiKey) {
@@ -215,12 +278,44 @@ export async function fetchSasPaySessionStatus(
           ? (data.metadata as Record<string, unknown>)
           : {};
 
-      const amountOk = isMatchingExpectedAmount(data);
+      const metadataPackId =
+        metadata.packId === 'single' || metadata.packId === 'pack2'
+          ? (metadata.packId as PaymentPackId)
+          : undefined;
+      const metadataOffer = metadataPackId ? PAYMENT_OFFERS[metadataPackId] : undefined;
+      const requiredAmount = expectedAmount ?? metadataOffer?.amount;
+
+      let amountOk = isMatchingExpectedAmount(data, requiredAmount);
+      const observedOffer =
+        'amount' in data && data.amount !== undefined && data.amount !== null
+          ? getOfferByAmount(data.amount)
+          : metadataOffer ?? (expectedAmount !== undefined ? getOfferByAmount(expectedAmount) : null);
+
+      // Strict cross-check: metadata packId and tours must agree with observed payment amount
+      if (amountOk && metadataOffer && observedOffer && metadataOffer.amount !== observedOffer.amount) {
+        amountOk = false;
+      }
+      if (
+        amountOk &&
+        observedOffer &&
+        metadata.tours !== undefined &&
+        metadata.tours !== null &&
+        String(metadata.tours).trim() !== ''
+      ) {
+        const metaTours = Number(metadata.tours);
+        if (!Number.isFinite(metaTours) || metaTours !== observedOffer.tours) {
+          amountOk = false;
+        }
+      }
+
       const rawStatus = typeof data.status === 'string' ? data.status : undefined;
       return {
         status: normalizeSasPayStatus(rawStatus),
         amountOk,
         rawStatus,
+        amount: observedOffer?.amount,
+        tours: observedOffer?.tours,
+        packId: observedOffer?.packId,
         metadataUid: typeof metadata.uid === 'string' ? metadata.uid.trim() : undefined,
         metadataReference:
           typeof metadata.reference === 'string'
@@ -229,6 +324,7 @@ export async function fetchSasPaySessionStatus(
               ? data.external_reference.trim()
               : undefined,
         metadataMotif: typeof metadata.motif === 'string' ? metadata.motif.trim() : undefined,
+        metadataPackId,
       };
     } catch {
       continue;

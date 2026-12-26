@@ -1,4 +1,5 @@
 export type PaymentMotif = 'achat_tour' | 'remboursement';
+export type PaymentPackId = 'single' | 'pack2';
 export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
 
 export interface VerifiedFirebaseUser {

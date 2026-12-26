@@ -3,11 +3,11 @@ import {
   fetchSasPaySessionStatus,
   getSasPayApiKey,
   jsonResponse,
-  PAYMENT_AMOUNT_XAF,
   PAYMENT_CURRENCY,
+  PAYMENT_OFFERS,
   REFERENCE_PATTERN,
 } from '../../../_lib/saspay';
-import { CfEventContext, PaymentMotif, PaymentStatus } from '../../../_lib/types';
+import { CfEventContext, PaymentMotif } from '../../../_lib/types';
 
 export async function onRequestGet(
   context: CfEventContext<{ reference: string }>
@@ -45,11 +45,18 @@ export async function onRequestGet(
     return jsonResponse({ error: 'Référence de paiement incohérente.' }, 403);
   }
 
-  let status: PaymentStatus = verified.status;
-  if (!verified.amountOk && status === 'SUCCESS') {
+  let status = verified.status;
+  if ((!verified.amountOk || !verified.amount || !verified.tours) && status === 'SUCCESS') {
     console.warn(`SasPay status amount/currency mismatch for reference ${reference}`);
     status = 'PENDING';
   }
+
+  const resolvedOffer =
+    verified.amount === PAYMENT_OFFERS.pack2.amount
+      ? PAYMENT_OFFERS.pack2
+      : verified.amount === PAYMENT_OFFERS.single.amount
+        ? PAYMENT_OFFERS.single
+        : PAYMENT_OFFERS.single;
 
   const motif: PaymentMotif =
     verified.metadataMotif === 'remboursement' ? 'remboursement' : 'achat_tour';
@@ -58,7 +65,9 @@ export async function onRequestGet(
     reference,
     sessionId,
     motif,
-    amount: PAYMENT_AMOUNT_XAF,
+    packId: resolvedOffer.packId,
+    tours: resolvedOffer.tours,
+    amount: resolvedOffer.amount,
     currency: PAYMENT_CURRENCY,
     status,
     claimed: false,

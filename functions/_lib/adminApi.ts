@@ -9,8 +9,8 @@ import {
   listAllDocuments,
   runCollectionGroupQuery,
 } from './firestoreRest';
-import { jsonResponse } from './saspay';
-import { CloudflareEnv, VerifiedFirebaseUser } from './types';
+import { getOfferByAmount, jsonResponse } from './saspay';
+import { CloudflareEnv, PaymentPackId, VerifiedFirebaseUser } from './types';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -51,6 +51,8 @@ interface PaymentDocData {
   amount: number;
   currency: 'XAF';
   motif: 'achat_tour' | 'remboursement';
+  packId?: PaymentPackId;
+  tours?: number;
   status: 'PENDING' | 'SUCCESS' | 'FAILED';
   credited: boolean;
   createdAt?: string;
@@ -356,12 +358,15 @@ export async function handleAdminOverviewGet(
       .map((doc) => {
         const owner = userMap.get(doc.data.userId);
         const amount = Number(doc.data.amount) || 200;
+        const matchedOffer = getOfferByAmount(amount);
+        const tours = matchedOffer ? matchedOffer.tours : 1;
+        const packId: PaymentPackId = matchedOffer ? matchedOffer.packId : 'single';
         const status = doc.data.status || 'PENDING';
         const createdAt = doc.data.createdAt;
         if (status === 'SUCCESS') {
           totalCollectedAmount += amount;
           if (doc.data.motif !== 'remboursement') {
-            spinsSold += 1;
+            spinsSold += tours;
           }
           if (typeof createdAt === 'string' && createdAt.slice(0, 10) === todayPrefix) {
             todayPaymentsCount += 1;
@@ -377,6 +382,8 @@ export async function handleAdminOverviewGet(
           amount,
           currency: doc.data.currency || 'XAF',
           motif: doc.data.motif || 'achat_tour',
+          packId,
+          tours,
           status,
           credited: Boolean(doc.data.credited),
           createdAt,
@@ -631,8 +638,17 @@ export async function handleAdminActionPost(
         );
       }
 
+      const paymentAmount = Number(paymentDoc.data.amount);
+      const offer = getOfferByAmount(paymentAmount);
+      if (!offer) {
+        return jsonResponse(
+          { error: `Montant de paiement non reconnu (${paymentAmount} FCFA).` },
+          400
+        );
+      }
+      const toursToCredit = offer.tours;
       const currentTours = Number(userDoc.data.toursDisponibles) || 0;
-      const nextTours = currentTours + 1;
+      const nextTours = currentTours + toursToCredit;
 
       const writes: FirestoreWrite[] = [
         {
@@ -666,7 +682,7 @@ export async function handleAdminActionPost(
           action: 'credit_paiement',
           targetUid,
           targetName: userDoc.data.displayName || 'Joueur',
-          details: `Tour crédité (+1) pour paiement ${reference} (${currentTours} → ${nextTours})`,
+          details: `${toursToCredit} tour${toursToCredit > 1 ? 's' : ''} crédité${toursToCredit > 1 ? 's' : ''} (+${toursToCredit}) pour paiement ${reference} (${offer.amount} FCFA, ${currentTours} → ${nextTours})`,
           motif,
         }),
       ];
@@ -677,7 +693,13 @@ export async function handleAdminActionPost(
         env,
         `users/${targetUid} + users/${targetUid}/payments/${reference} + adminLogs`
       );
-      return jsonResponse({ ok: true, reference, targetUid, toursDisponibles: nextTours });
+      return jsonResponse({
+        ok: true,
+        reference,
+        targetUid,
+        toursDisponibles: nextTours,
+        toursCredited: toursToCredit,
+      });
     }
 
     if (action === 'approve_withdrawal') {

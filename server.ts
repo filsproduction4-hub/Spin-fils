@@ -10,7 +10,14 @@ import {
   handleAdminActionPost,
   handleAdminOverviewGet,
 } from './functions/_lib/adminApi';
-import { CloudflareEnv } from './functions/_lib/types';
+import {
+  getOfferByAmount,
+  isMatchingExpectedAmount,
+  PAYMENT_CURRENCY,
+  PAYMENT_OFFERS,
+  resolvePaymentOffer,
+} from './functions/_lib/saspay';
+import { CloudflareEnv, PaymentPackId } from './functions/_lib/types';
 
 type PaymentMotif = 'achat_tour' | 'remboursement';
 type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
@@ -20,6 +27,8 @@ interface LedgerEntry {
   sessionId: string;
   uid: string;
   motif: PaymentMotif;
+  packId?: PaymentPackId;
+  tours?: number;
   amount: number;
   currency: 'XAF';
   status: PaymentStatus;
@@ -35,8 +44,6 @@ interface AuthenticatedRequest extends Request {
 }
 
 const PORT = Number(process.env.PORT) || 3000;
-const PAYMENT_AMOUNT_XAF = 200;
-const PAYMENT_CURRENCY = 'XAF';
 const WEBHOOK_MAX_SKEW_SECONDS = 300;
 const REFERENCE_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const LEDGER_DIR = path.resolve(process.cwd(), 'data');
@@ -143,21 +150,6 @@ function normalizeSasPayStatus(rawStatus: unknown, rawEvent?: unknown): PaymentS
   return 'PENDING';
 }
 
-function isMatchingExpectedAmount(payload: Record<string, unknown>): boolean {
-  if ('currency' in payload && payload.currency !== undefined && payload.currency !== null) {
-    if (String(payload.currency).trim().toUpperCase() !== PAYMENT_CURRENCY) {
-      return false;
-    }
-  }
-  if ('amount' in payload && payload.amount !== undefined && payload.amount !== null) {
-    const parsedAmount = Number(payload.amount);
-    if (!Number.isFinite(parsedAmount) || Math.round(parsedAmount * 100) !== PAYMENT_AMOUNT_XAF * 100) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function sanitizeExternalErrorText(raw: string): string {
   return raw
     .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, 'Bearer [REDACTED]')
@@ -224,8 +216,16 @@ function safeCompareHexSignature(received: string, expected: string): boolean {
 }
 
 async function fetchSasPaySessionStatus(
-  sessionId: string
-): Promise<{ status: PaymentStatus; amountOk: boolean; rawStatus?: string }> {
+  sessionId: string,
+  expectedAmount?: number
+): Promise<{
+  status: PaymentStatus;
+  amountOk: boolean;
+  rawStatus?: string;
+  amount?: number;
+  tours?: number;
+  packId?: PaymentPackId;
+}> {
   const apiKey = getSasPayApiKey();
   if (!apiKey) {
     return { status: 'PENDING', amountOk: true };
@@ -262,12 +262,47 @@ async function fetchSasPaySessionStatus(
           ? (body.data as Record<string, unknown>)
           : body;
 
-      const amountOk = isMatchingExpectedAmount(data);
+      const metadata =
+        data && typeof data.metadata === 'object' && data.metadata !== null
+          ? (data.metadata as Record<string, unknown>)
+          : {};
+      const metaPackId =
+        metadata.packId === 'single' || metadata.packId === 'pack2'
+          ? (metadata.packId as PaymentPackId)
+          : undefined;
+      const metaOffer = metaPackId ? PAYMENT_OFFERS[metaPackId] : undefined;
+      const requiredAmount = expectedAmount ?? metaOffer?.amount;
+
+      let amountOk = isMatchingExpectedAmount(data, requiredAmount);
+      const observedOffer =
+        'amount' in data && data.amount !== undefined && data.amount !== null
+          ? getOfferByAmount(data.amount)
+          : metaOffer ?? (expectedAmount !== undefined ? getOfferByAmount(expectedAmount) : null);
+
+      if (amountOk && metaOffer && observedOffer && metaOffer.amount !== observedOffer.amount) {
+        amountOk = false;
+      }
+      if (
+        amountOk &&
+        observedOffer &&
+        metadata.tours !== undefined &&
+        metadata.tours !== null &&
+        String(metadata.tours).trim() !== ''
+      ) {
+        const metaTours = Number(metadata.tours);
+        if (!Number.isFinite(metaTours) || metaTours !== observedOffer.tours) {
+          amountOk = false;
+        }
+      }
+
       const rawStatus = typeof data.status === 'string' ? data.status : undefined;
       return {
         status: normalizeSasPayStatus(rawStatus),
         amountOk,
         rawStatus,
+        amount: observedOffer?.amount,
+        tours: observedOffer?.tours,
+        packId: observedOffer?.packId,
       };
     } catch {
       continue;
@@ -456,7 +491,21 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const amountOk = isMatchingExpectedAmount(data);
+      const entryOffer = getOfferByAmount(entry.amount);
+      let amountOk = Boolean(entryOffer) && isMatchingExpectedAmount(data, entryOffer?.amount);
+      if (
+        amountOk &&
+        entryOffer &&
+        metadata.tours !== undefined &&
+        metadata.tours !== null &&
+        String(metadata.tours).trim() !== ''
+      ) {
+        const metaTours = Number(metadata.tours);
+        if (!Number.isFinite(metaTours) || metaTours !== entryOffer.tours) {
+          amountOk = false;
+        }
+      }
+
       let normalizedStatus = normalizeSasPayStatus(data.status, eventHeader || payload.event);
 
       if (!amountOk && normalizedStatus === 'SUCCESS') {
@@ -467,7 +516,7 @@ async function startServer(): Promise<void> {
 
       // Double-check live status from SasPay API when possible before crediting
       if (normalizedStatus === 'SUCCESS' && getSasPayApiKey()) {
-        const verified = await fetchSasPaySessionStatus(entry.sessionId);
+        const verified = await fetchSasPaySessionStatus(entry.sessionId, entryOffer?.amount);
         if (!verified.amountOk) {
           console.warn(`SasPay API amount/currency mismatch for reference ${entry.reference}`);
           res.status(200).json({ received: true, matched: true, ignored: 'api_amount_mismatch' });
@@ -483,7 +532,17 @@ async function startServer(): Promise<void> {
         webhookReceivedAt: new Date().toISOString(),
       });
 
-      res.status(200).json({ received: true, matched: true });
+      res.status(200).json({
+        received: true,
+        matched: true,
+        ...(entryOffer
+          ? {
+              packId: entryOffer.packId,
+              amount: entryOffer.amount,
+              tours: entryOffer.tours,
+            }
+          : {}),
+      });
     }
   );
 
@@ -524,6 +583,12 @@ async function startServer(): Promise<void> {
       }
       const motif: PaymentMotif = motifRaw;
 
+      const offer = resolvePaymentOffer(req.body?.packId);
+      if (!offer) {
+        res.status(400).json({ error: 'Offre de paiement invalide.' });
+        return;
+      }
+
       const apiKey = getSasPayApiKey();
       if (!apiKey) {
         res.status(503).json({
@@ -537,18 +602,27 @@ async function startServer(): Promise<void> {
       const returnUrl = `${appUrl}/?payment_ref=${encodeURIComponent(reference)}`;
       const baseUrl = getSasPayBaseUrl();
 
+      const description =
+        motif === 'remboursement'
+          ? offer.tours === 2
+            ? 'Spin Fils - Remboursement 2 tours (311 FCFA)'
+            : 'Spin Fils - Remboursement tour (200 FCFA)'
+          : offer.tours === 2
+            ? 'Spin Fils - Pack 2 tours (311 FCFA)'
+            : 'Spin Fils - Achat 1 tour (200 FCFA)';
+
       const sasPayPayload: Record<string, unknown> = {
-        amount: '200.00',
+        amount: offer.amountFormatted,
         currency: PAYMENT_CURRENCY,
-        description:
-          motif === 'remboursement'
-            ? 'Spin Fils - Remboursement tour (200 FCFA)'
-            : 'Spin Fils - Achat 1 tour (200 FCFA)',
+        description,
         return_url: returnUrl,
         metadata: {
           reference,
           uid,
           motif,
+          packId: offer.packId,
+          tours: String(offer.tours),
+          expectedAmount: String(offer.amount),
         },
       };
 
@@ -625,7 +699,9 @@ async function startServer(): Promise<void> {
           sessionId,
           uid,
           motif,
-          amount: PAYMENT_AMOUNT_XAF,
+          packId: offer.packId,
+          tours: offer.tours,
+          amount: offer.amount,
           currency: PAYMENT_CURRENCY,
           status: 'PENDING',
           claimed: false,
@@ -640,7 +716,9 @@ async function startServer(): Promise<void> {
           sessionId,
           checkoutUrl: parsedCheckoutUrl.toString(),
           motif,
-          amount: PAYMENT_AMOUNT_XAF,
+          packId: offer.packId,
+          tours: offer.tours,
+          amount: offer.amount,
           currency: PAYMENT_CURRENCY,
           status: 'PENDING',
         });
@@ -680,8 +758,9 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const entryOffer = getOfferByAmount(entry.amount) ?? PAYMENT_OFFERS.single;
       if (entry.status === 'PENDING' && getSasPayApiKey()) {
-        const verified = await fetchSasPaySessionStatus(entry.sessionId);
+        const verified = await fetchSasPaySessionStatus(entry.sessionId, entryOffer.amount);
         if (!verified.amountOk && verified.status === 'SUCCESS') {
           console.warn(`SasPay status amount/currency mismatch for reference ${entry.reference}`);
         } else if (verified.status !== 'PENDING') {
@@ -693,7 +772,9 @@ async function startServer(): Promise<void> {
         reference: entry.reference,
         sessionId: entry.sessionId,
         motif: entry.motif,
-        amount: entry.amount,
+        packId: entryOffer.packId,
+        tours: entryOffer.tours,
+        amount: entryOffer.amount,
         currency: entry.currency,
         status: entry.status,
         claimed: entry.claimed,

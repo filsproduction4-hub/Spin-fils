@@ -1,6 +1,7 @@
 export type AuthProviderType = 'google' | 'phone';
 export type SpinMode = 'demo' | 'paid_test' | 'paid';
 export type PaymentMotif = 'achat_tour' | 'remboursement';
+export type PaymentPackId = 'single' | 'pack2';
 export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
 
 export interface UserWallet {
@@ -28,6 +29,8 @@ export interface PaymentRecord {
   amount: number;
   currency: 'XAF';
   motif: PaymentMotif;
+  packId?: PaymentPackId;
+  tours?: number;
   status: PaymentStatus;
   credited: boolean;
   createdAt?: unknown;

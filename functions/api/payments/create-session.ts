@@ -4,9 +4,9 @@ import {
   getSasPayApiKey,
   getSasPayBaseUrl,
   jsonResponse,
-  PAYMENT_AMOUNT_XAF,
   PAYMENT_CURRENCY,
   resolveAppUrl,
+  resolvePaymentOffer,
   sanitizeExternalErrorText,
 } from '../../_lib/saspay';
 import { CfEventContext, PaymentMotif } from '../../_lib/types';
@@ -30,6 +30,11 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
   }
   const motif: PaymentMotif = motifRaw;
 
+  const offer = resolvePaymentOffer(body.packId);
+  if (!offer) {
+    return jsonResponse({ error: 'Offre de paiement invalide.' }, 400);
+  }
+
   const apiKey = getSasPayApiKey(context.env);
   if (!apiKey) {
     return jsonResponse(
@@ -43,18 +48,27 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
   const returnUrl = `${appUrl}/?payment_ref=${encodeURIComponent(reference)}`;
   const baseUrl = getSasPayBaseUrl(context.env);
 
+  const description =
+    motif === 'remboursement'
+      ? offer.tours === 2
+        ? 'Spin Fils - Remboursement 2 tours (311 FCFA)'
+        : 'Spin Fils - Remboursement tour (200 FCFA)'
+      : offer.tours === 2
+        ? 'Spin Fils - Pack 2 tours (311 FCFA)'
+        : 'Spin Fils - Achat 1 tour (200 FCFA)';
+
   const sasPayPayload: Record<string, unknown> = {
-    amount: '200.00',
+    amount: offer.amountFormatted,
     currency: PAYMENT_CURRENCY,
-    description:
-      motif === 'remboursement'
-        ? 'Spin Fils - Remboursement tour (200 FCFA)'
-        : 'Spin Fils - Achat 1 tour (200 FCFA)',
+    description,
     return_url: returnUrl,
     metadata: {
       reference,
       uid: user.uid,
       motif,
+      packId: offer.packId,
+      tours: String(offer.tours),
+      expectedAmount: String(offer.amount),
     },
   };
 
@@ -128,7 +142,9 @@ export async function onRequestPost(context: CfEventContext): Promise<Response> 
         sessionId,
         checkoutUrl: parsedCheckoutUrl.toString(),
         motif,
-        amount: PAYMENT_AMOUNT_XAF,
+        packId: offer.packId,
+        tours: offer.tours,
+        amount: offer.amount,
         currency: PAYMENT_CURRENCY,
         status: 'PENDING',
       },

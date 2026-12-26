@@ -9,7 +9,6 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { auth, db } from '../firebase';
 import { executeAdminAction, fetchAdminOverview } from '../services/adminService';
 import { fetchPaymentConfig, PaymentConfigResponse } from '../services/walletService';
 import { AdminOverviewResponse, PaymentStatus, UserWallet } from '../types';
@@ -376,56 +375,6 @@ export function AdminPanel({
       {/* Body */}
       <main className="flex-1 overflow-y-auto">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 space-y-5">
-          {(() => {
-            const dbInternals = db as unknown as {
-              _databaseId?: { projectId?: string; database?: string };
-              app?: { options?: { projectId?: string } };
-              toJSON?: () => { projectId?: string; databaseId?: string };
-            };
-            const dbJson = typeof dbInternals.toJSON === 'function' ? dbInternals.toJSON() : undefined;
-            const liveUid = auth.currentUser?.uid || 'non connecté';
-            const liveEmail = auth.currentUser?.email || 'aucun';
-            const liveProjectId =
-              dbInternals._databaseId?.projectId ||
-              dbJson?.projectId ||
-              dbInternals.app?.options?.projectId ||
-              'inconnu';
-            const liveDatabaseId =
-              dbInternals._databaseId?.database ||
-              dbJson?.databaseId ||
-              'inconnu';
-            const authAppProjectId = auth.app.options.projectId || 'inconnu';
-            const dbAppProjectId = db.app.options.projectId || 'inconnu';
-            const sameAppInstance = auth.app === db.app;
-
-            return (
-              <div className="rounded-2xl border border-slate-300 bg-slate-100 px-4 py-3 text-xs font-mono text-[#070E24] space-y-1 break-all">
-                <p>
-                  <span className="font-semibold">uid:</span> {liveUid}
-                </p>
-                <p>
-                  <span className="font-semibold">email:</span> {liveEmail}
-                </p>
-                <p>
-                  <span className="font-semibold">projectId:</span> {liveProjectId}
-                </p>
-                <p>
-                  <span className="font-semibold">databaseId (instance db):</span> {liveDatabaseId}
-                </p>
-                <p>
-                  <span className="font-semibold">auth.app.options.projectId:</span> {authAppProjectId}
-                </p>
-                <p>
-                  <span className="font-semibold">db.app.options.projectId:</span> {dbAppProjectId}
-                </p>
-                <p>
-                  <span className="font-semibold">auth.app === db.app:</span>{' '}
-                  {sameAppInstance ? 'vrai (true)' : 'faux (false)'}
-                </p>
-              </div>
-            );
-          })()}
-
           {error && (
             <div
               role="alert"
@@ -880,50 +829,60 @@ export function AdminPanel({
                         Aucun paiement pour ce filtre.
                       </p>
                     ) : (
-                      filteredPayments.map((payment) => (
-                        <div
-                          key={`${payment.userId}_${payment.reference}`}
-                          className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                        >
-                          <div className="space-y-1 min-w-0">
-                            <p className="font-semibold text-sm text-[#070E24] truncate">
-                              {payment.userName} · {payment.amount} {payment.currency}
-                            </p>
-                            <p className="font-mono text-slate-500 truncate">{payment.reference}</p>
-                            <p className="text-slate-400">
-                              {formatDate(payment.createdAt)} ·{' '}
-                              {payment.credited ? 'Tour crédité' : 'Tour non crédité'}
-                            </p>
-                          </div>
+                      filteredPayments.map((payment) => {
+                        const toursCount = payment.tours === 2 || payment.amount === 311 ? 2 : 1;
+                        return (
+                          <div
+                            key={`${payment.userId}_${payment.reference}`}
+                            className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="space-y-1 min-w-0">
+                              <p className="font-semibold text-sm text-[#070E24] truncate">
+                                {payment.userName} · {payment.amount} {payment.currency} ·{' '}
+                                {toursCount === 2 ? 'Pack 2 tours' : '1 tour'}
+                              </p>
+                              <p className="font-mono text-slate-500 truncate">{payment.reference}</p>
+                              <p className="text-slate-400">
+                                {formatDate(payment.createdAt)} ·{' '}
+                                {payment.credited
+                                  ? toursCount === 2
+                                    ? '2 tours crédités'
+                                    : 'Tour crédité'
+                                  : toursCount === 2
+                                    ? '2 tours non crédités'
+                                    : 'Tour non crédité'}
+                              </p>
+                            </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span
-                              className={`px-2.5 py-1 rounded-full font-semibold border ${
-                                payment.status === 'SUCCESS'
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : payment.status === 'FAILED'
-                                    ? 'bg-red-50 text-red-700 border-red-200'
-                                    : 'bg-amber-50 text-amber-800 border-amber-200'
-                              }`}
-                            >
-                              {payment.status}
-                            </span>
-
-                            {payment.status === 'SUCCESS' && !payment.credited && (
-                              <button
-                                type="button"
-                                disabled={actionBusy}
-                                onClick={() =>
-                                  void handleCreditPayment(payment.userId, payment.reference)
-                                }
-                                className="min-h-[34px] px-3.5 rounded-full bg-[#FACC15] text-[#000000] font-bold hover:bg-[#EAB308] disabled:opacity-50 cursor-pointer"
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span
+                                className={`px-2.5 py-1 rounded-full font-semibold border ${
+                                  payment.status === 'SUCCESS'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : payment.status === 'FAILED'
+                                      ? 'bg-red-50 text-red-700 border-red-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
                               >
-                                Créditer le tour
-                              </button>
-                            )}
+                                {payment.status}
+                              </span>
+
+                              {payment.status === 'SUCCESS' && !payment.credited && (
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() =>
+                                    void handleCreditPayment(payment.userId, payment.reference)
+                                  }
+                                  className="min-h-[34px] px-3.5 rounded-full bg-[#FACC15] text-[#000000] font-bold hover:bg-[#EAB308] disabled:opacity-50 cursor-pointer"
+                                >
+                                  {toursCount === 2 ? 'Créditer les 2 tours' : 'Créditer le tour'}
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </div>
