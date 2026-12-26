@@ -153,6 +153,7 @@ function SpinFilsApp() {
             wallet={wallet}
             onOpenWallet={() => setActiveView('wallet')}
             onRequestAuth={handleRequestAuth}
+            onSignOut={handleSignOut}
             onWalletUpdated={(updated) => setWallet(updated)}
           />
         )

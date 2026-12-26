@@ -1,5 +1,5 @@
 import { MouseEvent, useEffect, useRef, useState } from 'react';
-import { Check, Copy, Wallet, X } from 'lucide-react';
+import { Banknote, Check, Copy, LogOut, UserRound, Wallet, X } from 'lucide-react';
 import { auth } from '../firebase';
 import {
   checkSasPayPaymentStatus,
@@ -92,6 +92,7 @@ interface WheelScreenProps {
   wallet: UserWallet | null;
   onOpenWallet: () => void;
   onRequestAuth: (notice?: string) => void;
+  onSignOut: () => Promise<void>;
   onWalletUpdated: (updated: UserWallet) => void;
 }
 
@@ -99,6 +100,7 @@ export function WheelScreen({
   wallet,
   onOpenWallet,
   onRequestAuth,
+  onSignOut,
   onWalletUpdated,
 }: WheelScreenProps) {
   const [isSpinning, setIsSpinning] = useState(false);
@@ -115,6 +117,10 @@ export function WheelScreen({
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [pendingCheckoutUrl, setPendingCheckoutUrl] = useState<string | null>(null);
   const [activePaymentRef, setActivePaymentRef] = useState<string | null>(null);
+  const [showAccountMenu, setShowAccountMenu] = useState(false);
+  const [showWithdrawalsModal, setShowWithdrawalsModal] = useState(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
 
   const wheelSvgRef = useRef<SVGSVGElement | null>(null);
   const rotationRef = useRef(0);
@@ -149,8 +155,30 @@ export function WheelScreen({
       setErrorMessage((prev) =>
         prev === "Connecte-toi d'abord pour acheter un tour." ? null : prev
       );
+    } else {
+      setShowAccountMenu(false);
+      setShowWithdrawalsModal(false);
+      setShowLogoutConfirm(false);
     }
   }, [walletUid]);
+
+  const handleConfirmSignOut = async () => {
+    setIsSigningOut(true);
+    try {
+      await onSignOut();
+      setShowLogoutConfirm(false);
+      setShowAccountMenu(false);
+      setShowWithdrawalsModal(false);
+      setLandedOutcome(null);
+      setPaymentMessage(null);
+      setErrorMessage(null);
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
+
+  const accountContact =
+    wallet?.email || auth.currentUser?.email || wallet?.phoneNumber || '';
 
   // Poll SasPay payment confirmation automatically on return (every 3s for up to 2 minutes)
   useEffect(() => {
@@ -523,16 +551,111 @@ export function WheelScreen({
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={onOpenWallet}
-                  disabled={isBusy}
-                  aria-label="Ouvrir mon portefeuille"
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-full border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-[#070E24] hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Wallet className="w-4 h-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">Portefeuille</span>
-                </button>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowAccountMenu((prev) => !prev)}
+                    aria-label="Ouvrir le menu compte"
+                    aria-expanded={showAccountMenu}
+                    aria-haspopup="menu"
+                    className="w-10 h-10 rounded-full bg-[#070E24] text-[#FACC15] flex items-center justify-center hover:bg-[#0E1A3D] shrink-0 cursor-pointer ring-2 ring-[#FACC15]/40"
+                  >
+                    <UserRound className="w-5 h-5" aria-hidden="true" />
+                  </button>
+
+                  {showAccountMenu && wallet && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setShowAccountMenu(false)}
+                        aria-hidden="true"
+                      />
+                      <div
+                        role="menu"
+                        aria-label="Menu compte"
+                        className="fixed sm:absolute right-4 sm:right-0 top-16 sm:top-12 z-50 w-[min(92vw,300px)] bg-white border border-slate-200 rounded-3xl shadow-xl p-5 flex flex-col gap-4"
+                      >
+                        <div className="border-b border-slate-100 pb-3.5">
+                          <p className="font-display text-base font-bold text-[#070E24] truncate">
+                            {wallet.displayName}
+                          </p>
+                          {accountContact && (
+                            <p className="text-xs text-slate-500 truncate mt-0.5">
+                              {accountContact}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="space-y-2.5 text-sm border-b border-slate-100 pb-3.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500">Solde FCFA</span>
+                            <span className="font-semibold text-[#070E24] tabular-nums">
+                              {wallet.argentGagne.toLocaleString('fr-FR')} FCFA
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500">Points Fils</span>
+                            <span className="font-semibold text-[#070E24] tabular-nums">
+                              {wallet.pointsFils.toLocaleString('fr-FR')}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500">Tours restants</span>
+                            <span
+                              className={`font-semibold tabular-nums ${
+                                isNegative ? 'text-red-600' : 'text-[#070E24]'
+                              }`}
+                            >
+                              {wallet.toursDisponibles.toLocaleString('fr-FR')}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShowAccountMenu(false);
+                              setShowWithdrawalsModal(true);
+                            }}
+                            className="w-full min-h-[44px] px-3.5 rounded-2xl text-sm font-medium text-[#070E24] hover:bg-slate-100 flex items-center gap-2.5 text-left cursor-pointer"
+                          >
+                            <Banknote className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
+                            <span>Mes demandes de retrait</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setShowAccountMenu(false);
+                              onOpenWallet();
+                            }}
+                            className="w-full min-h-[44px] px-3.5 rounded-2xl text-sm font-medium text-[#070E24] hover:bg-slate-100 flex items-center gap-2.5 text-left disabled:opacity-40 cursor-pointer"
+                          >
+                            <Wallet className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
+                            <span>Mon portefeuille</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShowAccountMenu(false);
+                              setShowLogoutConfirm(true);
+                            }}
+                            className="w-full min-h-[44px] px-3.5 rounded-2xl bg-red-600 text-white text-sm font-semibold hover:bg-red-700 flex items-center justify-center gap-2 mt-1.5 cursor-pointer"
+                          >
+                            <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span>Se déconnecter</span>
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             ) : (
               <button
@@ -1044,6 +1167,95 @@ export function WheelScreen({
                 className="flex-1 min-h-[46px] rounded-full bg-[#070E24] text-white text-sm font-semibold hover:bg-[#0E1A3D] cursor-pointer"
               >
                 Fermer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mes demandes de retrait Modal */}
+      {isAuthenticated && wallet && showWithdrawalsModal && (
+        <div
+          className="fixed inset-0 z-50 bg-[#070E24]/50 flex items-end sm:items-center justify-center p-0 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="withdrawals-title"
+        >
+          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-6 sm:p-8 border border-slate-200">
+            <div className="flex items-center justify-between mb-4">
+              <h2 id="withdrawals-title" className="font-display text-lg font-bold text-[#070E24]">
+                Mes demandes de retrait
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowWithdrawalsModal(false)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-[#070E24] cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-sm border-b border-slate-100 pb-4 mb-4">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Solde actuel</span>
+                <span className="font-bold text-[#070E24] tabular-nums">
+                  {wallet.argentGagne.toLocaleString('fr-FR')} FCFA
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Seuil minimum</span>
+                <span className="font-medium text-slate-700 tabular-nums">2 000 FCFA</span>
+              </div>
+            </div>
+
+            <p className="text-sm text-slate-500 text-center py-4 mb-4">
+              Aucune demande de retrait pour le moment.
+            </p>
+
+            <button
+              type="button"
+              onClick={() => setShowWithdrawalsModal(false)}
+              className="w-full min-h-[48px] rounded-full bg-[#070E24] text-white text-sm font-semibold hover:bg-[#0E1A3D] cursor-pointer"
+            >
+              Fermer
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Logout Confirmation Modal */}
+      {isAuthenticated && showLogoutConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-[#070E24]/50 flex items-end sm:items-center justify-center p-0 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="logout-confirm-title"
+        >
+          <div className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl p-6 sm:p-7 border border-slate-200">
+            <h2 id="logout-confirm-title" className="font-display text-lg font-bold text-[#070E24] mb-2">
+              Tu veux vraiment te déconnecter ?
+            </h2>
+            <p className="text-sm text-slate-500 leading-relaxed mb-6">
+              Tes soldes, points et tours restent enregistrés sur ton compte.
+            </p>
+
+            <div className="flex gap-3">
+              <button
+                type="button"
+                disabled={isSigningOut}
+                onClick={() => setShowLogoutConfirm(false)}
+                className="flex-1 min-h-[48px] rounded-full border border-slate-200 bg-white text-[#070E24] text-sm font-semibold hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={isSigningOut}
+                onClick={() => void handleConfirmSignOut()}
+                className="flex-1 min-h-[48px] rounded-full bg-red-600 text-white text-sm font-semibold hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+              >
+                {isSigningOut ? 'Déconnexion...' : 'Se déconnecter'}
               </button>
             </div>
           </div>
