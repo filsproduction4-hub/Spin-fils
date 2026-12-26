@@ -144,12 +144,15 @@ export function decodeDocument<T = Record<string, unknown>>(
   };
 }
 
-function authHeaders(idToken: string): Record<string, string> {
-  return {
+function authHeaders(idToken: string, includeJsonContentType = true): Record<string, string> {
+  const headers: Record<string, string> = {
     Authorization: `Bearer ${idToken}`,
     Accept: 'application/json',
-    'Content-Type': 'application/json',
   };
+  if (includeJsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return headers;
 }
 
 async function parseErrorDetail(response: Response): Promise<{ code: string; message: string }> {
@@ -188,7 +191,7 @@ export async function getDocument<T = Record<string, unknown>>(
   const cleanPath = relativePath.replace(/^\/+/, '');
   const response = await fetch(`${baseUrl}/${cleanPath}`, {
     method: 'GET',
-    headers: authHeaders(idToken),
+    headers: authHeaders(idToken, false),
     signal: AbortSignal.timeout(12000),
   });
 
@@ -212,46 +215,38 @@ export async function listAllDocuments<T = Record<string, unknown>>(
 ): Promise<DecodedDocument<T>[]> {
   const baseUrl = getFirestoreBaseUrl(env);
   const cleanPath = collectionPath.replace(/^\/+/, '');
-  const results: DecodedDocument<T>[] = [];
-  let pageToken = '';
+  const parts = cleanPath.split('/').filter(Boolean);
+  const collectionId = parts.pop() || cleanPath;
+  const queryUrl = parts.length > 0 ? `${baseUrl}/${parts.join('/')}:runQuery` : `${baseUrl}:runQuery`;
 
-  while (results.length < maxDocs) {
-    const pageSize = Math.min(300, maxDocs - results.length);
-    const qs = new URLSearchParams({ pageSize: String(pageSize) });
-    if (pageToken) {
-      qs.set('pageToken', pageToken);
-    }
+  const response = await fetch(queryUrl, {
+    method: 'POST',
+    headers: authHeaders(idToken, true),
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId, allDescendants: false }],
+        limit: maxDocs,
+      },
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
 
-    const response = await fetch(`${baseUrl}/${cleanPath}?${qs.toString()}`, {
-      method: 'GET',
-      headers: authHeaders(idToken),
-      signal: AbortSignal.timeout(15000),
-    });
-
-    if (response.status === 404) {
-      return results;
-    }
-    if (!response.ok) {
-      const detail = await parseErrorDetail(response);
-      throw new FirestoreRestError(detail.message, response.status, detail.code, cleanPath);
-    }
-
-    const body = (await response.json()) as {
-      documents?: RawFirestoreDocument[];
-      nextPageToken?: string;
-    };
-
-    for (const doc of body.documents || []) {
-      results.push(decodeDocument<T>(doc));
-    }
-
-    if (!body.nextPageToken) {
-      break;
-    }
-    pageToken = body.nextPageToken;
+  if (response.status === 404) {
+    return [];
+  }
+  if (!response.ok) {
+    const detail = await parseErrorDetail(response);
+    throw new FirestoreRestError(detail.message, response.status, detail.code, cleanPath);
   }
 
-  return results;
+  const rows = (await response.json()) as Array<{ document?: RawFirestoreDocument }>;
+  const docs: DecodedDocument<T>[] = [];
+  for (const row of rows) {
+    if (row.document && row.document.name) {
+      docs.push(decodeDocument<T>(row.document));
+    }
+  }
+  return docs;
 }
 
 export async function runCollectionGroupQuery<T = Record<string, unknown>>(

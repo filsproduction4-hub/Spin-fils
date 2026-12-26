@@ -394,6 +394,9 @@ export function AdminPanel({
               dbInternals._databaseId?.database ||
               dbJson?.databaseId ||
               'inconnu';
+            const authAppProjectId = auth.app.options.projectId || 'inconnu';
+            const dbAppProjectId = db.app.options.projectId || 'inconnu';
+            const sameAppInstance = auth.app === db.app;
 
             return (
               <div className="rounded-2xl border border-slate-300 bg-slate-100 px-4 py-3 text-xs font-mono text-[#070E24] space-y-1 break-all">
@@ -408,6 +411,16 @@ export function AdminPanel({
                 </p>
                 <p>
                   <span className="font-semibold">databaseId (instance db):</span> {liveDatabaseId}
+                </p>
+                <p>
+                  <span className="font-semibold">auth.app.options.projectId:</span> {authAppProjectId}
+                </p>
+                <p>
+                  <span className="font-semibold">db.app.options.projectId:</span> {dbAppProjectId}
+                </p>
+                <p>
+                  <span className="font-semibold">auth.app === db.app:</span>{' '}
+                  {sameAppInstance ? 'vrai (true)' : 'faux (false)'}
                 </p>
               </div>
             );
