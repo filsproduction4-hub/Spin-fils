@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { auth, db } from '../firebase';
 import { executeAdminAction, fetchAdminOverview } from '../services/adminService';
 import { fetchPaymentConfig, PaymentConfigResponse } from '../services/walletService';
 import { AdminOverviewResponse, PaymentStatus, UserWallet } from '../types';
@@ -375,6 +376,43 @@ export function AdminPanel({
       {/* Body */}
       <main className="flex-1 overflow-y-auto">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 space-y-5">
+          {(() => {
+            const dbInternals = db as unknown as {
+              _databaseId?: { projectId?: string; database?: string };
+              app?: { options?: { projectId?: string } };
+              toJSON?: () => { projectId?: string; databaseId?: string };
+            };
+            const dbJson = typeof dbInternals.toJSON === 'function' ? dbInternals.toJSON() : undefined;
+            const liveUid = auth.currentUser?.uid || 'non connecté';
+            const liveEmail = auth.currentUser?.email || 'aucun';
+            const liveProjectId =
+              dbInternals._databaseId?.projectId ||
+              dbJson?.projectId ||
+              dbInternals.app?.options?.projectId ||
+              'inconnu';
+            const liveDatabaseId =
+              dbInternals._databaseId?.database ||
+              dbJson?.databaseId ||
+              'inconnu';
+
+            return (
+              <div className="rounded-2xl border border-slate-300 bg-slate-100 px-4 py-3 text-xs font-mono text-[#070E24] space-y-1 break-all">
+                <p>
+                  <span className="font-semibold">uid:</span> {liveUid}
+                </p>
+                <p>
+                  <span className="font-semibold">email:</span> {liveEmail}
+                </p>
+                <p>
+                  <span className="font-semibold">projectId:</span> {liveProjectId}
+                </p>
+                <p>
+                  <span className="font-semibold">databaseId (instance db):</span> {liveDatabaseId}
+                </p>
+              </div>
+            );
+          })()}
+
           {error && (
             <div
               role="alert"

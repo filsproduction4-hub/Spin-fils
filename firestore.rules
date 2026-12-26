@@ -1,33 +1,12 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Global Helpers
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
-    }
-
     function isSignedIn() {
       return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn() && (
-        request.auth.token.email_verified == true ||
-        (request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 7)
-      );
     }
 
     function isOwner(userId) {
@@ -38,313 +17,7 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == '0vWlop7HWVXIUjIJ0dYN5eSpRa52';
     }
 
-    function isNotBlocked(data) {
-      return !('blocked' in data) || data.blocked == false;
-    }
-
-    // Validation Blueprint: UserWallet
-    function isValidUserWallet(data, expectedUid) {
-      return data.keys().hasAll([
-          'uid',
-          'displayName',
-          'authProvider',
-          'argentGagne',
-          'pointsFils',
-          'toursDisponibles',
-          'demoSpinsGranted',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'uid',
-          'displayName',
-          'authProvider',
-          'phoneNumber',
-          'email',
-          'argentGagne',
-          'pointsFils',
-          'toursDisponibles',
-          'demoSpinsGranted',
-          'hasPaidMode',
-          'lastPaymentRef',
-          'blocked',
-          'blockedReason',
-          'createdAt',
-          'updatedAt'
-        ])
-        && isValidId(data.uid)
-        && data.uid == expectedUid
-        && data.displayName is string
-        && data.displayName.size() >= 1
-        && data.displayName.size() <= 80
-        && data.authProvider is string
-        && data.authProvider.size() <= 10
-        && data.authProvider in ['google', 'phone']
-        && (!('phoneNumber' in data) || (
-          data.phoneNumber is string
-          && data.phoneNumber.size() >= 7
-          && data.phoneNumber.size() <= 20
-          && data.phoneNumber.matches('^\\+[1-9][0-9]{5,18}$')
-        ))
-        && (!('email' in data) || (
-          data.email is string
-          && data.email.size() <= 150
-        ))
-        && data.argentGagne is int
-        && data.argentGagne >= 0
-        && data.pointsFils is int
-        && data.pointsFils >= 0
-        && data.toursDisponibles is int
-        && data.toursDisponibles >= -10000
-        && data.toursDisponibles <= 1000000
-        && data.demoSpinsGranted is bool
-        && (!('hasPaidMode' in data) || data.hasPaidMode is bool)
-        && (!('lastPaymentRef' in data) || (
-          data.lastPaymentRef is string
-          && data.lastPaymentRef.size() >= 1
-          && data.lastPaymentRef.size() <= 64
-          && data.lastPaymentRef.matches('^[a-zA-Z0-9_\\-]+$')
-        ))
-        && (!('blocked' in data) || data.blocked is bool)
-        && (!('blockedReason' in data) || (
-          data.blockedReason is string
-          && data.blockedReason.size() <= 300
-        ))
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    // Allowed state transitions for one paid wheel spin (consumes 1 tour then applies exact slice reward)
-    function isValidPaidSpinOutcome(prev, next) {
-      let moneyDiff = next.argentGagne - prev.argentGagne;
-      let pointsDiff = next.pointsFils - prev.pointsFils;
-      let toursDiff = next.toursDisponibles - prev.toursDisponibles;
-      return (
-        // Néant: -1 tour
-        (moneyDiff == 0 && pointsDiff == 0 && toursDiff == -1) ||
-        // 500 / 1000 / 10 000 FCFA: -1 tour + money
-        (moneyDiff == 500 && pointsDiff == 0 && toursDiff == -1) ||
-        (moneyDiff == 1000 && pointsDiff == 0 && toursDiff == -1) ||
-        (moneyDiff == 10000 && pointsDiff == 0 && toursDiff == -1) ||
-        // 3 / 10 points Fils: -1 tour + points
-        (moneyDiff == 0 && pointsDiff == 3 && toursDiff == -1) ||
-        (moneyDiff == 0 && pointsDiff == 10 && toursDiff == -1) ||
-        // +2 tours: -1 tour + 2 tours = +1 net
-        (moneyDiff == 0 && pointsDiff == 0 && toursDiff == 1) ||
-        // -1 tour: -1 tour - 1 tour = -2 net
-        (moneyDiff == 0 && pointsDiff == 0 && toursDiff == -2) ||
-        // -2 tours: -1 tour - 2 tours = -3 net
-        (moneyDiff == 0 && pointsDiff == 0 && toursDiff == -3)
-      );
-    }
-
-    // Validation Blueprint: PaymentRecord
-    function isValidPaymentRecord(data, expectedUid) {
-      return data.keys().hasAll([
-          'reference',
-          'userId',
-          'sessionId',
-          'amount',
-          'currency',
-          'motif',
-          'status',
-          'credited',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'reference',
-          'userId',
-          'sessionId',
-          'amount',
-          'currency',
-          'motif',
-          'status',
-          'credited',
-          'createdAt',
-          'updatedAt'
-        ])
-        && isValidId(data.reference)
-        && data.reference.size() <= 64
-        && isValidId(data.userId)
-        && data.userId == expectedUid
-        && data.sessionId is string
-        && data.sessionId.size() >= 1
-        && data.sessionId.size() <= 128
-        && data.amount is int
-        && data.amount == 200
-        && data.currency is string
-        && data.currency == 'XAF'
-        && data.motif is string
-        && data.motif.size() <= 20
-        && data.motif in ['achat_tour', 'remboursement']
-        && data.status is string
-        && data.status.size() <= 12
-        && data.status in ['PENDING', 'SUCCESS', 'FAILED']
-        && data.credited is bool
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    // Validation Blueprint: SpinHistoryEntry
-    function isValidSpinHistory(data) {
-      return data.keys().hasAll([
-          'userId',
-          'mode',
-          'resultLabel',
-          'creditSummary',
-          'createdAt'
-        ])
-        && data.keys().hasOnly([
-          'userId',
-          'mode',
-          'resultLabel',
-          'creditSummary',
-          'createdAt'
-        ])
-        && isValidId(data.userId)
-        && data.userId == request.auth.uid
-        && data.mode is string
-        && data.mode.size() <= 12
-        && data.mode in ['demo', 'paid_test', 'paid']
-        && data.resultLabel is string
-        && data.resultLabel.size() >= 1
-        && data.resultLabel.size() <= 40
-        && data.creditSummary is string
-        && data.creditSummary.size() >= 1
-        && data.creditSummary.size() <= 40
-        && data.createdAt is timestamp;
-    }
-
-    // Validation Blueprint: PhoneAccountLock
-    function isValidPhoneAccountLock(data) {
-      return data.keys().hasAll(['uid', 'phoneNumber', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'phoneNumber', 'createdAt'])
-        && isValidId(data.uid)
-        && data.uid == request.auth.uid
-        && data.phoneNumber is string
-        && data.phoneNumber.size() >= 7
-        && data.phoneNumber.size() <= 20
-        && data.phoneNumber.matches('^\\+[1-9][0-9]{5,18}$')
-        && data.createdAt is timestamp;
-    }
-
-    // Validation Blueprint: WithdrawalRequest
-    function isValidWithdrawalRequest(data) {
-      return data.keys().hasAll([
-          'id',
-          'userId',
-          'userName',
-          'amount',
-          'operator',
-          'phoneNumber',
-          'status',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id',
-          'userId',
-          'userName',
-          'userEmail',
-          'amount',
-          'operator',
-          'phoneNumber',
-          'status',
-          'message',
-          'rejectionReason',
-          'processedBy',
-          'createdAt',
-          'updatedAt'
-        ])
-        && isValidId(data.id)
-        && data.id.size() <= 64
-        && isValidId(data.userId)
-        && data.userName is string
-        && data.userName.size() >= 1
-        && data.userName.size() <= 80
-        && (!('userEmail' in data) || (
-          data.userEmail is string
-          && data.userEmail.size() <= 150
-        ))
-        && data.amount is int
-        && data.amount >= 2000
-        && data.amount <= 100000000
-        && data.operator is string
-        && data.operator.size() <= 10
-        && data.operator in ['Airtel', 'MTN']
-        && data.phoneNumber is string
-        && data.phoneNumber.size() >= 6
-        && data.phoneNumber.size() <= 25
-        && data.phoneNumber.matches('^[+0-9][0-9\\s\\-]{5,22}$')
-        && data.status is string
-        && data.status.size() <= 12
-        && data.status in ['PENDING', 'APPROVED', 'PAID', 'REJECTED']
-        && (!('message' in data) || (
-          data.message is string
-          && data.message.size() <= 300
-        ))
-        && (!('rejectionReason' in data) || (
-          data.rejectionReason is string
-          && data.rejectionReason.size() <= 300
-        ))
-        && (!('processedBy' in data) || (
-          data.processedBy is string
-          && data.processedBy.size() <= 150
-        ))
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    // Validation Blueprint: AdminLogEntry
-    function isValidAdminLog(data) {
-      return data.keys().hasAll([
-          'id',
-          'adminUid',
-          'adminEmail',
-          'action',
-          'targetUid',
-          'targetName',
-          'details',
-          'motif',
-          'createdAt'
-        ])
-        && data.keys().hasOnly([
-          'id',
-          'adminUid',
-          'adminEmail',
-          'action',
-          'targetUid',
-          'targetName',
-          'details',
-          'motif',
-          'createdAt'
-        ])
-        && isValidId(data.id)
-        && data.id.size() <= 64
-        && isValidId(data.adminUid)
-        && data.adminEmail is string
-        && data.adminEmail.size() >= 3
-        && data.adminEmail.size() <= 150
-        && data.action is string
-        && data.action.size() >= 1
-        && data.action.size() <= 60
-        && data.targetUid is string
-        && data.targetUid.size() >= 1
-        && data.targetUid.size() <= 128
-        && data.targetName is string
-        && data.targetName.size() >= 1
-        && data.targetName.size() <= 120
-        && data.details is string
-        && data.details.size() >= 1
-        && data.details.size() <= 400
-        && data.motif is string
-        && data.motif.size() >= 1
-        && data.motif.size() <= 300
-        && data.createdAt is timestamp;
-    }
-
-    // Collection-group read/write access strictly for admin (UID)
+    // Admin collectionGroup (payments & history)
     match /{path=**}/payments/{paymentId} {
       allow read, write: if isAdmin();
     }
@@ -353,247 +26,48 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
-    // Users Collection (Private Owner-Only Wallet + Admin Full Access)
+    // Joueurs et sous-collections
     match /users/{userId} {
       allow read, write: if isAdmin();
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
-      allow create: if isOwner(userId)
-        && isVerifiedUser()
-        && isValidId(userId)
-        && isValidUserWallet(incoming(), userId)
-        && incoming().argentGagne == 0
-        && incoming().pointsFils == 0
-        && incoming().toursDisponibles == 2
-        && incoming().demoSpinsGranted == true
-        && (!('hasPaidMode' in incoming()) || incoming().hasPaidMode == false)
-        && (!('blocked' in incoming()) || incoming().blocked == false)
-        && !('blockedReason' in incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && (
-          (incoming().authProvider == 'phone'
-            && 'phoneNumber' in incoming()
-            && request.auth.token.phone_number is string
-            && request.auth.token.phone_number == incoming().phoneNumber
-            && existsAfter(/databases/$(database)/documents/phoneAccounts/$('p_' + incoming().phoneNumber[1:incoming().phoneNumber.size()]))
-          ) ||
-          (incoming().authProvider == 'google'
-            && request.auth.token.email_verified == true
-          )
-        );
-      allow update: if isValidId(userId)
-        && isValidUserWallet(incoming(), userId)
-        && incoming().uid == existing().uid
-        && incoming().authProvider == existing().authProvider
-        && incoming().demoSpinsGranted == existing().demoSpinsGranted
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'argentGagne',
-              'pointsFils',
-              'toursDisponibles',
-              'hasPaidMode',
-              'lastPaymentRef',
-              'blocked',
-              'blockedReason',
-              'updatedAt'
-            ])) ||
-          (isOwner(userId)
-            && isVerifiedUser()
-            && (
-              // Action 1: Update display name
-              (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
-                && incoming().argentGagne == existing().argentGagne
-                && incoming().pointsFils == existing().pointsFils
-                && incoming().toursDisponibles == existing().toursDisponibles) ||
-              // Action 2: Consume 1 demo spin (no rewards credited in demo)
-              (incoming().diff(existing()).affectedKeys().hasOnly(['toursDisponibles', 'updatedAt'])
-                && isNotBlocked(existing())
-                && (!('hasPaidMode' in existing()) || existing().hasPaidMode == false)
-                && existing().demoSpinsGranted == true
-                && existing().toursDisponibles > 0
-                && incoming().toursDisponibles == existing().toursDisponibles - 1
-                && incoming().argentGagne == existing().argentGagne
-                && incoming().pointsFils == existing().pointsFils) ||
-              // Action 3: Credit exactly 1 tour from a pending SasPay payment transitioning credited false -> true
-              (incoming().diff(existing()).affectedKeys().hasOnly(['toursDisponibles', 'hasPaidMode', 'lastPaymentRef', 'updatedAt'])
-                && existing().toursDisponibles <= 0
-                && incoming().toursDisponibles == existing().toursDisponibles + 1
-                && incoming().hasPaidMode == true
-                && 'lastPaymentRef' in incoming()
-                && isValidId(incoming().lastPaymentRef)
-                && incoming().argentGagne == existing().argentGagne
-                && incoming().pointsFils == existing().pointsFils
-                && exists(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef))
-                && get(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef)).data.credited == false
-                && getAfter(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef)).data.credited == true
-                && getAfter(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef)).data.status == 'SUCCESS') ||
-              // Action 4: Paid spin (consumes 1 tour and credits exact wheel outcome)
-              (incoming().diff(existing()).affectedKeys().hasOnly(['argentGagne', 'pointsFils', 'toursDisponibles', 'updatedAt'])
-                && isNotBlocked(existing())
-                && ('hasPaidMode' in existing() && existing().hasPaidMode == true)
-                && existing().toursDisponibles > 0
-                && isValidPaidSpinOutcome(existing(), incoming()))
-            ))
-        );
-      allow delete: if false;
+      allow get, create, update: if isOwner(userId);
 
-      // SasPay Payments Subcollection (Owner-Only + Admin Full Access)
       match /payments/{paymentId} {
         allow read, write: if isAdmin();
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(paymentId);
-        allow list: if isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid;
-        allow create: if isOwner(userId)
-          && isVerifiedUser()
-          && isValidId(userId)
-          && isValidId(paymentId)
-          && isValidPaymentRecord(incoming(), userId)
-          && incoming().reference == paymentId
-          && incoming().status == 'PENDING'
-          && incoming().credited == false
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
-        allow update: if isValidId(userId)
-          && isValidId(paymentId)
-          && isValidPaymentRecord(incoming(), userId)
-          && incoming().reference == existing().reference
-          && incoming().userId == existing().userId
-          && incoming().sessionId == existing().sessionId
-          && incoming().amount == existing().amount
-          && incoming().currency == existing().currency
-          && incoming().motif == existing().motif
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'credited', 'updatedAt'])
-          && existing().credited == false
-          && (
-            (isAdmin()
-              && existing().status in ['PENDING', 'SUCCESS']
-              && incoming().status == 'SUCCESS'
-              && incoming().credited == true) ||
-            (isOwner(userId)
-              && isVerifiedUser()
-              && existing().status == 'PENDING'
-              && (
-                (incoming().status == 'SUCCESS'
-                  && incoming().credited == true
-                  && getAfter(/databases/$(database)/documents/users/$(userId)).data.lastPaymentRef == paymentId) ||
-                (incoming().status == 'FAILED' && incoming().credited == false)
-              ))
-          );
-        allow delete: if false;
+        allow get, create, update: if isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
       }
 
-      // Spin History Subcollection (Owner-Only Immutable + Admin Full Access)
       match /history/{historyId} {
         allow read, write: if isAdmin();
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(historyId);
-        allow list: if isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid;
-        allow create: if isOwner(userId)
-          && isVerifiedUser()
-          && isValidId(userId)
-          && isValidId(historyId)
-          && isValidSpinHistory(incoming())
-          && incoming().createdAt == request.time
-          && existsAfter(/databases/$(database)/documents/users/$(userId));
-        allow update: if false;
-        allow delete: if false;
+        allow get, create: if isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
       }
     }
 
-    // Withdrawals Collection (Owner creates PENDING / reads own; Admin Full Access)
+    // Demandes de retrait FCFA
     match /withdrawals/{withdrawalId} {
       allow read, write: if isAdmin();
-      allow get: if isValidId(withdrawalId) && isOwner(existing().userId);
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create: if isVerifiedUser()
-        && isValidId(withdrawalId)
-        && isValidWithdrawalRequest(incoming())
-        && incoming().id == withdrawalId
-        && isOwner(incoming().userId)
-        && incoming().status == 'PENDING'
-        && incoming().amount >= 2000
-        && !('message' in incoming())
-        && !('rejectionReason' in incoming())
-        && !('processedBy' in incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && isNotBlocked(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
-        && incoming().amount <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.argentGagne;
-      allow update: if isAdmin()
-        && isValidId(withdrawalId)
-        && isValidWithdrawalRequest(incoming())
-        && incoming().id == existing().id
-        && incoming().userId == existing().userId
-        && incoming().userName == existing().userName
-        && incoming().amount == existing().amount
-        && incoming().operator == existing().operator
-        && incoming().phoneNumber == existing().phoneNumber
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (!('userEmail' in existing()) || incoming().userEmail == existing().userEmail)
-        && (
-          // PENDING -> APPROVED (atomic debit verified against player wallet)
-          (existing().status == 'PENDING'
-            && incoming().status == 'APPROVED'
-            && 'message' in incoming()
-            && incoming().message.size() >= 1
-            && 'processedBy' in incoming()
-            && incoming().processedBy.size() >= 3
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'message', 'processedBy', 'updatedAt'])
-            && getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.argentGagne == get(/databases/$(database)/documents/users/$(existing().userId)).data.argentGagne - existing().amount
-            && getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.argentGagne >= 0) ||
-          // APPROVED -> PAID (manual transfer sent)
-          (existing().status == 'APPROVED'
-            && incoming().status == 'PAID'
-            && 'processedBy' in incoming()
-            && incoming().processedBy.size() >= 3
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'processedBy', 'updatedAt'])) ||
-          // PENDING -> REJECTED (mandatory reason, wallet untouched)
-          (existing().status == 'PENDING'
-            && incoming().status == 'REJECTED'
-            && 'rejectionReason' in incoming()
-            && incoming().rejectionReason.size() >= 1
-            && 'processedBy' in incoming()
-            && incoming().processedBy.size() >= 3
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'processedBy', 'updatedAt']))
-        );
-      allow delete: if false;
+      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
     }
 
-    // Admin Activity Logs (Strictly admin-only)
+    // Journal d'activité admin
     match /adminLogs/{logId} {
       allow read, write: if isAdmin();
     }
 
-    // Phone Accounts Uniqueness Lock (1 phone number = 1 account + Admin Full Access)
+    // Unicité 1 numéro de téléphone = 1 compte
     match /phoneAccounts/{phoneKey} {
       allow read, write: if isAdmin();
-      allow get: if isSignedIn()
-        && isValidId(phoneKey)
-        && (
-          (resource != null && resource.data.uid == request.auth.uid) ||
-          (resource == null
-            && request.auth.token.phone_number is string
-            && request.auth.token.phone_number.size() >= 7
-            && phoneKey == 'p_' + request.auth.token.phone_number[1:request.auth.token.phone_number.size()])
-        );
-      allow list: if false;
-      allow create: if isVerifiedUser()
-        && isValidId(phoneKey)
-        && isValidPhoneAccountLock(incoming())
+      allow get: if isSignedIn() && (
+        (resource != null && resource.data.uid == request.auth.uid) ||
+        (resource == null && request.auth.token.phone_number is string
+          && phoneKey == 'p_' + request.auth.token.phone_number[1:request.auth.token.phone_number.size()])
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.uid == request.auth.uid
         && request.auth.token.phone_number is string
-        && request.auth.token.phone_number.size() >= 7
-        && incoming().phoneNumber == request.auth.token.phone_number
-        && phoneKey == 'p_' + request.auth.token.phone_number[1:request.auth.token.phone_number.size()]
-        && incoming().createdAt == request.time
-        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
-      allow update: if false;
-      allow delete: if false;
+        && phoneKey == 'p_' + request.auth.token.phone_number[1:request.auth.token.phone_number.size()];
     }
   }
 }
