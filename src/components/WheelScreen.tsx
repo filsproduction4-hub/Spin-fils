@@ -26,8 +26,10 @@ import { SpinFilsLogo } from './SpinFilsLogo';
 import { WithdrawalsModal } from './WithdrawalsModal';
 
 const POLL_INTERVAL_MS = 3000;
-const POLL_TIMEOUT_MS = 120000;
+const PENDING_PAYMENT_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutes
+const PENDING_PAYMENT_STORAGE_KEY = 'spin_fils_pending_payment';
 const PENDING_PAYMENT_KEY_PREFIX = 'spin_fils_pending_payment_';
+const EXPIRED_PAYMENT_MESSAGE = 'Paiement précédent expiré, tu peux réessayer';
 const SLICE_COUNT = WHEEL_SLICES.length;
 const SLICE_ANGLE = 360 / SLICE_COUNT; // 40 deg
 const WHEEL_CENTER = 210;
@@ -36,8 +38,62 @@ const TEXT_RADIUS = 122;
 const SPIN_DURATION_MS = 4200; // Fast start, smooth deceleration, crisp stop (<= 4.5s)
 const POST_PAYMENT_GUARD_MS = 900; // Prevents accidental tap-through right after payment
 
-function getPendingStorageKey(uid: string): string {
-  return `${PENDING_PAYMENT_KEY_PREFIX}${uid}`;
+interface StoredPendingPayment {
+  reference: string;
+  uid: string;
+  startedAt: number;
+}
+
+function readStoredPendingPayment(): StoredPendingPayment | null {
+  try {
+    const raw = window.localStorage.getItem(PENDING_PAYMENT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredPendingPayment>;
+    if (
+      typeof parsed.reference === 'string' &&
+      BLUEPRINT_CONSTRAINTS.REFERENCE_PATTERN.test(parsed.reference.trim()) &&
+      typeof parsed.uid === 'string' &&
+      parsed.uid.trim().length > 0 &&
+      typeof parsed.startedAt === 'number' &&
+      Number.isFinite(parsed.startedAt) &&
+      parsed.startedAt > 0
+    ) {
+      return {
+        reference: parsed.reference.trim(),
+        uid: parsed.uid.trim(),
+        startedAt: parsed.startedAt,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredPendingPayment(entry: StoredPendingPayment): void {
+  try {
+    window.localStorage.setItem(PENDING_PAYMENT_STORAGE_KEY, JSON.stringify(entry));
+  } catch {
+    // URL query param return_url still handles polling
+  }
+}
+
+function clearAllStoredPendingPayments(): void {
+  try {
+    window.localStorage.removeItem(PENDING_PAYMENT_STORAGE_KEY);
+    const legacyKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(PENDING_PAYMENT_KEY_PREFIX)) {
+        legacyKeys.push(key);
+      }
+    }
+    for (const key of legacyKeys) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
 }
 
 function clearPaymentRefFromUrl(): void {
@@ -129,6 +185,7 @@ export function WheelScreen({
   const rafRef = useRef<number | null>(null);
   const paymentGuardUntilRef = useRef(0);
   const activePollingRef = useRef<string | null>(null);
+  const activePollCancelRef = useRef<(() => void) | null>(null);
 
   const isAuthenticated = Boolean(wallet);
   const walletUid = wallet?.uid ?? null;
@@ -146,6 +203,23 @@ export function WheelScreen({
     };
   }, []);
 
+  const resetPendingPaymentState = (clearMessage = true) => {
+    activePollCancelRef.current?.();
+    activePollCancelRef.current = null;
+    activePollingRef.current = null;
+    clearAllStoredPendingPayments();
+    clearPaymentRefFromUrl();
+    setPendingCheckoutUrl(null);
+    setActivePaymentRef(null);
+    setActivePaymentOffer(null);
+    setIsConfirmingPayment(false);
+    setIsPaying(false);
+    setPayingPackId(null);
+    if (clearMessage) {
+      setPaymentMessage(null);
+    }
+  };
+
   useEffect(() => {
     if (walletUid) {
       setErrorMessage((prev) =>
@@ -158,8 +232,14 @@ export function WheelScreen({
       setShowLogoutConfirm(false);
       setAdminEmailVerified(null);
       setAdminAccessNotice(null);
+      resetPendingPaymentState();
     }
   }, [walletUid]);
+
+  const handleCancelPendingPayment = () => {
+    resetPendingPaymentState();
+    setErrorMessage(null);
+  };
 
   const handleConfirmSignOut = async () => {
     setIsSigningOut(true);
@@ -172,7 +252,7 @@ export function WheelScreen({
       setAdminEmailVerified(null);
       setAdminAccessNotice(null);
       setLandedOutcome(null);
-      setPaymentMessage(null);
+      resetPendingPaymentState();
       setErrorMessage(null);
     } finally {
       setIsSigningOut(false);
@@ -214,44 +294,69 @@ export function WheelScreen({
   const accountContact =
     wallet?.email || auth.currentUser?.email || wallet?.phoneNumber || '';
 
-  // Poll SasPay payment confirmation automatically on return (every 3s for up to 2 minutes)
+  // Resume / poll SasPay payment confirmation with strict UID scoping and 10-minute expiration
   useEffect(() => {
     if (!walletUid) return;
 
     const urlParams = new URLSearchParams(window.location.search);
     const urlRef = urlParams.get('payment_ref')?.trim() || '';
-    const storageKey = getPendingStorageKey(walletUid);
-    const storedRef = (() => {
-      try {
-        return window.localStorage.getItem(storageKey)?.trim() || '';
-      } catch {
-        return '';
-      }
-    })();
+    const stored = readStoredPendingPayment();
 
-    const candidateRef = activePaymentRef || urlRef || storedRef;
+    // If a stored pending payment belongs to another UID, purge it immediately
+    if (stored && stored.uid !== walletUid) {
+      clearAllStoredPendingPayments();
+      setPendingCheckoutUrl(null);
+      setActivePaymentOffer(null);
+      setIsConfirmingPayment(false);
+      setPaymentMessage(null);
+    }
+
+    const validStored = stored && stored.uid === walletUid ? stored : null;
+    const candidateRef = activePaymentRef || urlRef || validStored?.reference || '';
+
     if (!candidateRef || !BLUEPRINT_CONSTRAINTS.REFERENCE_PATTERN.test(candidateRef)) {
+      // Remove any invalid or legacy un-timestamped localStorage entries
+      clearAllStoredPendingPayments();
       return;
     }
     if (activePollingRef.current === candidateRef) {
       return;
     }
 
+    const startedAt =
+      validStored && validStored.reference === candidateRef ? validStored.startedAt : Date.now();
+    const deadline = startedAt + PENDING_PAYMENT_MAX_AGE_MS;
+
     activePollingRef.current = candidateRef;
     let cancelled = false;
     let timeoutId: number | null = null;
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
+
+    const stopLoop = () => {
+      cancelled = true;
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (activePollingRef.current === candidateRef) {
+        activePollingRef.current = null;
+      }
+    };
+    activePollCancelRef.current = stopLoop;
 
     const cleanupPendingRef = () => {
       clearPaymentRefFromUrl();
+      clearAllStoredPendingPayments();
       setPendingCheckoutUrl(null);
       setActivePaymentRef(null);
       setActivePaymentOffer(null);
-      try {
-        window.localStorage.removeItem(storageKey);
-      } catch {
-        // Ignore storage restrictions
-      }
+    };
+
+    const expireAndStop = () => {
+      cleanupPendingRef();
+      setIsConfirmingPayment(false);
+      setPaymentMessage(null);
+      setErrorMessage(EXPIRED_PAYMENT_MESSAGE);
+      stopLoop();
     };
 
     const failAndStop = async () => {
@@ -261,12 +366,49 @@ export function WheelScreen({
       setIsConfirmingPayment(false);
       setPaymentMessage(null);
       setErrorMessage('Paiement non confirmé.');
-      activePollingRef.current = null;
+      stopLoop();
+    };
+
+    const handleConfirmedSuccess = async (verifiedAmount?: number) => {
+      stopAnimationFrame();
+      paymentGuardUntilRef.current = Date.now() + POST_PAYMENT_GUARD_MS;
+
+      const creditRes = await creditVerifiedSasPayPayment(
+        walletUid,
+        candidateRef,
+        verifiedAmount
+      );
+      await markServerPaymentClaimed(candidateRef);
+      if (cancelled) return;
+
+      cleanupPendingRef();
+      onWalletUpdated(creditRes.updatedWallet);
+      paymentGuardUntilRef.current = Date.now() + POST_PAYMENT_GUARD_MS;
+      setIsConfirmingPayment(false);
+      setErrorMessage(null);
+      setLandedOutcome(null);
+
+      if (!creditRes.alreadyCredited || Boolean(urlRef)) {
+        if (creditRes.wasNegative) {
+          if (creditRes.updatedWallet.toursDisponibles === 0) {
+            setPaymentMessage('Remboursement confirmé. Paie un tour pour jouer.');
+          } else {
+            setPaymentMessage('Remboursement confirmé.');
+          }
+        } else {
+          setPaymentMessage(
+            creditRes.toursCredited === 2
+              ? 'Paiement confirmé, +2 tours.'
+              : 'Paiement confirmé, +1 tour.'
+          );
+        }
+      }
+      stopLoop();
     };
 
     let resolvedSessionId: string | undefined;
 
-    const pollStatus = async () => {
+    const pollStatus = async (singleFinalCheck = false) => {
       if (cancelled) return;
 
       try {
@@ -274,40 +416,7 @@ export function WheelScreen({
         if (cancelled) return;
 
         if (statusRes.status === 'SUCCESS') {
-          stopAnimationFrame();
-          paymentGuardUntilRef.current = Date.now() + POST_PAYMENT_GUARD_MS;
-
-          const creditRes = await creditVerifiedSasPayPayment(
-            walletUid,
-            candidateRef,
-            statusRes.amount
-          );
-          await markServerPaymentClaimed(candidateRef);
-          if (cancelled) return;
-
-          cleanupPendingRef();
-          onWalletUpdated(creditRes.updatedWallet);
-          paymentGuardUntilRef.current = Date.now() + POST_PAYMENT_GUARD_MS;
-          setIsConfirmingPayment(false);
-          setErrorMessage(null);
-          setLandedOutcome(null);
-
-          if (!creditRes.alreadyCredited || Boolean(urlRef)) {
-            if (creditRes.wasNegative) {
-              if (creditRes.updatedWallet.toursDisponibles === 0) {
-                setPaymentMessage('Remboursement confirmé. Paie un tour pour jouer.');
-              } else {
-                setPaymentMessage('Remboursement confirmé.');
-              }
-            } else {
-              setPaymentMessage(
-                creditRes.toursCredited === 2
-                  ? 'Paiement confirmé, +2 tours.'
-                  : 'Paiement confirmé, +1 tour.'
-              );
-            }
-          }
-          activePollingRef.current = null;
+          await handleConfirmedSuccess(statusRes.amount);
           return;
         }
 
@@ -326,18 +435,22 @@ export function WheelScreen({
           setIsConfirmingPayment(false);
           setPaymentMessage(null);
           setErrorMessage(urlRef ? 'Paiement non confirmé.' : null);
-          activePollingRef.current = null;
+          stopLoop();
           return;
         }
-        // Transient network error: keep polling until deadline
+        // Transient network error: if final check, expire cleanly below
       }
 
-      if (Date.now() >= deadline) {
-        await failAndStop();
+      if (cancelled) return;
+
+      if (singleFinalCheck || Date.now() >= deadline) {
+        expireAndStop();
         return;
       }
 
-      timeoutId = window.setTimeout(pollStatus, POLL_INTERVAL_MS);
+      timeoutId = window.setTimeout(() => {
+        void pollStatus(false);
+      }, POLL_INTERVAL_MS);
     };
 
     const startVerification = async () => {
@@ -347,30 +460,42 @@ export function WheelScreen({
       // If no Firestore record exists or it was already resolved, clean up silently
       if (!record || record.credited || record.status !== 'PENDING') {
         cleanupPendingRef();
-        activePollingRef.current = null;
+        setIsConfirmingPayment(false);
+        stopLoop();
         return;
       }
 
       resolvedSessionId = record.sessionId;
+
+      // If older than 10 minutes: perform one final status check, then clear and re-enable purchase
+      if (Date.now() >= deadline) {
+        setIsConfirmingPayment(true);
+        setErrorMessage(null);
+        setPaymentMessage('Vérification du paiement précédent...');
+        await pollStatus(true);
+        return;
+      }
+
+      // Recent pending payment belonging to current user: ensure timestamped record is saved and resume
+      if (!validStored || validStored.reference !== candidateRef) {
+        saveStoredPendingPayment({ reference: candidateRef, uid: walletUid, startedAt });
+      }
       const recordAmount = Number(record.amount) === 311 ? 311 : 200;
       setActivePaymentOffer({ amount: recordAmount, tours: recordAmount === 311 ? 2 : 1 });
       setIsConfirmingPayment(true);
       setErrorMessage(null);
       setLandedOutcome(null);
       setPaymentMessage('Confirmation du paiement en cours...');
-      void pollStatus();
+      void pollStatus(false);
     };
 
     void startVerification();
 
     return () => {
-      cancelled = true;
-      if (timeoutId !== null) {
-        window.clearTimeout(timeoutId);
+      if (activePollCancelRef.current === stopLoop) {
+        activePollCancelRef.current = null;
       }
-      if (activePollingRef.current === candidateRef) {
-        activePollingRef.current = null;
-      }
+      stopLoop();
     };
   }, [walletUid, onWalletUpdated, activePaymentRef]);
 
@@ -501,11 +626,11 @@ export function WheelScreen({
       const session = await createSasPayCheckoutSession(motif, packId);
       await createPendingPaymentDoc(wallet.uid, session);
 
-      try {
-        window.localStorage.setItem(getPendingStorageKey(wallet.uid), session.reference);
-      } catch {
-        // URL query param return_url still handles polling
-      }
+      saveStoredPendingPayment({
+        reference: session.reference,
+        uid: wallet.uid,
+        startedAt: Date.now(),
+      });
 
       // Detect if running inside an iframe (e.g. AI Studio preview)
       // Navigating an iframe to SasPay causes a white page due to X-Frame-Options/CSP.
@@ -928,14 +1053,24 @@ export function WheelScreen({
 
             {/* Single Action Button */}
             {isConfirmingPayment ? (
-              <button
-                key="btn-confirming"
-                type="button"
-                disabled
-                className="w-full min-h-[54px] px-6 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold opacity-70 cursor-not-allowed"
-              >
-                Confirmation...
-              </button>
+              <div className="w-full flex flex-col gap-2">
+                <button
+                  key="btn-confirming"
+                  type="button"
+                  disabled
+                  className="w-full min-h-[54px] px-6 rounded-full bg-[#070E24] text-white font-display text-[15px] font-bold opacity-70 cursor-not-allowed"
+                >
+                  Confirmation...
+                </button>
+                <button
+                  key="btn-cancel-confirming"
+                  type="button"
+                  onClick={handleCancelPendingPayment}
+                  className="w-full min-h-[42px] px-6 rounded-full border border-slate-300 bg-white text-[#070E24] text-sm font-semibold hover:bg-slate-50 cursor-pointer"
+                >
+                  Annuler
+                </button>
+              </div>
             ) : isSpinning || isSubmitting ? (
               <button
                 key="btn-spinning"
