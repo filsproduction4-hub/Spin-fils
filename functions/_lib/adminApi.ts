@@ -193,18 +193,43 @@ export async function requireAdmin(
   };
 }
 
+function formatFirestoreErrorLine(error: FirestoreRestError): string {
+  return `${error.code} (HTTP ${error.status}) sur « ${error.collection} » : ${error.message}`;
+}
+
 function handleFirestoreFailure(error: unknown): Response {
   if (error instanceof FirestoreRestError) {
     if (error.status === 409 || error.status === 412) {
       return jsonResponse(
-        { error: "Conflit détecté : cette donnée vient d'être modifiée. Actualise puis réessaie." },
+        {
+          error: `Conflit [${error.code}] sur « ${error.collection} » : cette donnée vient d'être modifiée. Actualise puis réessaie.`,
+          code: error.code,
+          collection: error.collection,
+          httpStatus: error.status,
+        },
         409
       );
     }
     if (error.status === 403) {
-      return jsonResponse({ error: 'Accès Firestore refusé pour ce compte.' }, 403);
+      return jsonResponse(
+        {
+          error: `Accès Firestore refusé [${formatFirestoreErrorLine(error)}]`,
+          code: error.code,
+          collection: error.collection,
+          httpStatus: error.status,
+        },
+        403
+      );
     }
-    return jsonResponse({ error: `Erreur base de données (${error.message}).` }, 502);
+    return jsonResponse(
+      {
+        error: `Erreur Firestore [${formatFirestoreErrorLine(error)}]`,
+        code: error.code,
+        collection: error.collection,
+        httpStatus: error.status,
+      },
+      502
+    );
   }
   const message = error instanceof Error ? error.message : 'Erreur interne.';
   return jsonResponse({ error: message }, 500);
@@ -236,13 +261,65 @@ export async function handleAdminOverviewGet(
   }
 
   try {
-    const [usersDocs, paymentsDocs, historyDocs, withdrawalsDocs, logsDocs] = await Promise.all([
+    const settled = await Promise.allSettled([
       listAllDocuments<WalletDocData>(auth.idToken, 'users', env, 1000),
       runCollectionGroupQuery<PaymentDocData>(auth.idToken, 'payments', env, 1500),
       runCollectionGroupQuery<HistoryDocData>(auth.idToken, 'history', env, 2000),
       listAllDocuments<WithdrawalDocData>(auth.idToken, 'withdrawals', env, 1000),
       listAllDocuments<AdminLogDocData>(auth.idToken, 'adminLogs', env, 300),
     ]);
+
+    const labels = [
+      'users',
+      'payments (collectionGroup)',
+      'history (collectionGroup)',
+      'withdrawals',
+      'adminLogs',
+    ] as const;
+
+    const failures: Array<{ label: string; code: string; status: number; message: string }> = [];
+    settled.forEach((result, idx) => {
+      if (result.status === 'rejected') {
+        const err = result.reason;
+        if (err instanceof FirestoreRestError) {
+          failures.push({
+            label: err.collection || labels[idx],
+            code: err.code,
+            status: err.status,
+            message: err.message,
+          });
+        } else {
+          failures.push({
+            label: labels[idx],
+            code: 'UNKNOWN',
+            status: 500,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    });
+
+    if (failures.length > 0) {
+      const hasForbidden = failures.some((f) => f.status === 403);
+      const summary = failures
+        .map((f) => `${f.code} sur « ${f.label} » (${f.message})`)
+        .join(' ; ');
+      return jsonResponse(
+        {
+          error: hasForbidden
+            ? `Accès Firestore refusé : ${summary}`
+            : `Erreur Firestore : ${summary}`,
+          failures,
+        },
+        hasForbidden ? 403 : 502
+      );
+    }
+
+    const usersDocs = settled[0].status === 'fulfilled' ? settled[0].value : [];
+    const paymentsDocs = settled[1].status === 'fulfilled' ? settled[1].value : [];
+    const historyDocs = settled[2].status === 'fulfilled' ? settled[2].value : [];
+    const withdrawalsDocs = settled[3].status === 'fulfilled' ? settled[3].value : [];
+    const logsDocs = settled[4].status === 'fulfilled' ? settled[4].value : [];
 
     const userMap = new Map<string, WalletDocData>();
     const users = usersDocs
@@ -475,7 +552,7 @@ export async function handleAdminActionPost(
         }),
       ];
 
-      await commitWrites(auth.idToken, writes, env);
+      await commitWrites(auth.idToken, writes, env, `users/${targetUid} + adminLogs`);
       return jsonResponse({ ok: true, targetUid, field, previous: currentVal, next: nextVal });
     }
 
@@ -518,7 +595,7 @@ export async function handleAdminActionPost(
         }),
       ];
 
-      await commitWrites(auth.idToken, writes, env);
+      await commitWrites(auth.idToken, writes, env, `users/${targetUid} + adminLogs`);
       return jsonResponse({ ok: true, targetUid, blocked });
     }
 
@@ -594,7 +671,12 @@ export async function handleAdminActionPost(
         }),
       ];
 
-      await commitWrites(auth.idToken, writes, env);
+      await commitWrites(
+        auth.idToken,
+        writes,
+        env,
+        `users/${targetUid} + users/${targetUid}/payments/${reference} + adminLogs`
+      );
       return jsonResponse({ ok: true, reference, targetUid, toursDisponibles: nextTours });
     }
 
@@ -674,7 +756,12 @@ export async function handleAdminActionPost(
         }),
       ];
 
-      await commitWrites(auth.idToken, writes, env);
+      await commitWrites(
+        auth.idToken,
+        writes,
+        env,
+        `users/${wdDoc.data.userId} + withdrawals/${withdrawalId} + adminLogs`
+      );
       return jsonResponse({
         ok: true,
         withdrawalId,
@@ -727,7 +814,7 @@ export async function handleAdminActionPost(
         }),
       ];
 
-      await commitWrites(auth.idToken, writes, env);
+      await commitWrites(auth.idToken, writes, env, `withdrawals/${withdrawalId} + adminLogs`);
       return jsonResponse({ ok: true, withdrawalId, status: 'PAID' });
     }
 
@@ -780,7 +867,7 @@ export async function handleAdminActionPost(
         }),
       ];
 
-      await commitWrites(auth.idToken, writes, env);
+      await commitWrites(auth.idToken, writes, env, `withdrawals/${withdrawalId} + adminLogs`);
       return jsonResponse({ ok: true, withdrawalId, status: 'REJECTED' });
     }
 

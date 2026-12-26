@@ -35,9 +35,7 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isSignedIn()
-        && request.auth.token.email_verified == true
-        && request.auth.token.email == 'tsibafils04@gmail.com';
+      return isSignedIn() && request.auth.uid == '0vWlop7HWVXIUjIJ0dYN5eSpRa52';
     }
 
     function isNotBlocked(data) {
@@ -346,19 +344,20 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // Collection-group read access strictly for verified admin
+    // Collection-group read/write access strictly for admin (UID)
     match /{path=**}/payments/{paymentId} {
-      allow get, list: if isAdmin();
+      allow read, write: if isAdmin();
     }
 
     match /{path=**}/history/{historyId} {
-      allow get, list: if isAdmin();
+      allow read, write: if isAdmin();
     }
 
-    // Users Collection (Private Owner-Only Wallet + Admin Management)
+    // Users Collection (Private Owner-Only Wallet + Admin Full Access)
     match /users/{userId} {
-      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
-      allow list: if isAdmin();
+      allow read, write: if isAdmin();
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
       allow create: if isOwner(userId)
         && isVerifiedUser()
         && isValidId(userId)
@@ -442,10 +441,11 @@ service cloud.firestore {
         );
       allow delete: if false;
 
-      // SasPay Payments Subcollection (Owner-Only + Admin crediting)
+      // SasPay Payments Subcollection (Owner-Only + Admin Full Access)
       match /payments/{paymentId} {
-        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(paymentId);
-        allow list: if isAdmin() || (isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid);
+        allow read, write: if isAdmin();
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(paymentId);
+        allow list: if isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid;
         allow create: if isOwner(userId)
           && isVerifiedUser()
           && isValidId(userId)
@@ -487,10 +487,11 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // Spin History Subcollection (Owner-Only + Admin Read, Immutable)
+      // Spin History Subcollection (Owner-Only Immutable + Admin Full Access)
       match /history/{historyId} {
-        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(historyId);
-        allow list: if isAdmin() || (isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid);
+        allow read, write: if isAdmin();
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(historyId);
+        allow list: if isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid;
         allow create: if isOwner(userId)
           && isVerifiedUser()
           && isValidId(userId)
@@ -503,10 +504,11 @@ service cloud.firestore {
       }
     }
 
-    // Withdrawals Collection (Owner creates PENDING / reads own; Admin validates, marks PAID, rejects)
+    // Withdrawals Collection (Owner creates PENDING / reads own; Admin Full Access)
     match /withdrawals/{withdrawalId} {
-      allow get: if isValidId(withdrawalId) && (isAdmin() || isOwner(existing().userId));
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow read, write: if isAdmin();
+      allow get: if isValidId(withdrawalId) && isOwner(existing().userId);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isVerifiedUser()
         && isValidId(withdrawalId)
         && isValidWithdrawalRequest(incoming())
@@ -563,20 +565,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Admin Activity Logs (Immutable, strictly admin-only)
+    // Admin Activity Logs (Strictly admin-only)
     match /adminLogs/{logId} {
-      allow get, list: if isAdmin();
-      allow create: if isAdmin()
-        && isValidId(logId)
-        && isValidAdminLog(incoming())
-        && incoming().id == logId
-        && incoming().adminUid == request.auth.uid
-        && incoming().createdAt == request.time;
-      allow update, delete: if false;
+      allow read, write: if isAdmin();
     }
 
-    // Phone Accounts Uniqueness Lock (1 phone number = 1 account)
+    // Phone Accounts Uniqueness Lock (1 phone number = 1 account + Admin Full Access)
     match /phoneAccounts/{phoneKey} {
+      allow read, write: if isAdmin();
       allow get: if isSignedIn()
         && isValidId(phoneKey)
         && (

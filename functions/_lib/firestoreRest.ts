@@ -152,20 +152,30 @@ function authHeaders(idToken: string): Record<string, string> {
   };
 }
 
-async function parseErrorDetail(response: Response): Promise<string> {
+async function parseErrorDetail(response: Response): Promise<{ code: string; message: string }> {
   try {
-    const json = (await response.json()) as { error?: { message?: string; status?: string } };
-    return json.error?.message || json.error?.status || `HTTP ${response.status}`;
+    const json = (await response.json()) as { error?: { message?: string; status?: string; code?: number } };
+    return {
+      code: json.error?.status || `HTTP_${response.status}`,
+      message: json.error?.message || json.error?.status || `HTTP ${response.status}`,
+    };
   } catch {
-    return `HTTP ${response.status}`;
+    return {
+      code: `HTTP_${response.status}`,
+      message: `HTTP ${response.status}`,
+    };
   }
 }
 
 export class FirestoreRestError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code: string;
+  collection: string;
+  constructor(message: string, status: number, code: string, collection: string) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.collection = collection;
   }
 }
 
@@ -187,7 +197,7 @@ export async function getDocument<T = Record<string, unknown>>(
   }
   if (!response.ok) {
     const detail = await parseErrorDetail(response);
-    throw new FirestoreRestError(detail, response.status);
+    throw new FirestoreRestError(detail.message, response.status, detail.code, cleanPath);
   }
 
   const raw = (await response.json()) as RawFirestoreDocument;
@@ -223,7 +233,7 @@ export async function listAllDocuments<T = Record<string, unknown>>(
     }
     if (!response.ok) {
       const detail = await parseErrorDetail(response);
-      throw new FirestoreRestError(detail, response.status);
+      throw new FirestoreRestError(detail.message, response.status, detail.code, cleanPath);
     }
 
     const body = (await response.json()) as {
@@ -265,7 +275,12 @@ export async function runCollectionGroupQuery<T = Record<string, unknown>>(
 
   if (!response.ok) {
     const detail = await parseErrorDetail(response);
-    throw new FirestoreRestError(detail, response.status);
+    throw new FirestoreRestError(
+      detail.message,
+      response.status,
+      detail.code,
+      `${collectionId} (collectionGroup)`
+    );
   }
 
   const rows = (await response.json()) as Array<{ document?: RawFirestoreDocument }>;
@@ -281,7 +296,8 @@ export async function runCollectionGroupQuery<T = Record<string, unknown>>(
 export async function commitWrites(
   idToken: string,
   writes: FirestoreWrite[],
-  env: CloudflareEnv
+  env: CloudflareEnv,
+  collectionLabel = 'batch:commit'
 ): Promise<void> {
   const baseUrl = getFirestoreBaseUrl(env);
   const response = await fetch(`${baseUrl}:commit`, {
@@ -293,6 +309,6 @@ export async function commitWrites(
 
   if (!response.ok) {
     const detail = await parseErrorDetail(response);
-    throw new FirestoreRestError(detail, response.status);
+    throw new FirestoreRestError(detail.message, response.status, detail.code, collectionLabel);
   }
 }
