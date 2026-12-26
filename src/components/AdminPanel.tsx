@@ -832,9 +832,9 @@ export function AdminPanel({
                       filteredPayments.map((payment) => {
                         const toursCount =
                           payment.packId === 'pack2' ||
-                          payment.tours === 2 ||
+                          payment.tours === 3 ||
                           payment.amount === 311
-                            ? 2
+                            ? 3
                             : 1;
                         return (
                           <div
@@ -844,17 +844,17 @@ export function AdminPanel({
                             <div className="space-y-1 min-w-0">
                               <p className="font-semibold text-sm text-[#070E24] truncate">
                                 {payment.userName} · {payment.amount} {payment.currency} ·{' '}
-                                {toursCount === 2 ? 'Pack 2 tours' : '1 tour'}
+                                {toursCount === 3 ? 'Pack 3 tours' : '1 tour'}
                               </p>
                               <p className="font-mono text-slate-500 truncate">{payment.reference}</p>
                               <p className="text-slate-400">
                                 {formatDate(payment.createdAt)} ·{' '}
                                 {payment.credited
-                                  ? toursCount === 2
-                                    ? '2 tours crédités'
+                                  ? toursCount === 3
+                                    ? '3 tours crédités'
                                     : 'Tour crédité'
-                                  : toursCount === 2
-                                    ? '2 tours non crédités'
+                                  : toursCount === 3
+                                    ? '3 tours non crédités'
                                     : 'Tour non crédité'}
                               </p>
                             </div>
@@ -881,7 +881,7 @@ export function AdminPanel({
                                   }
                                   className="min-h-[34px] px-3.5 rounded-full bg-[#FACC15] text-[#000000] font-bold hover:bg-[#EAB308] disabled:opacity-50 cursor-pointer"
                                 >
-                                  {toursCount === 2 ? 'Créditer les 2 tours' : 'Créditer le tour'}
+                                  {toursCount === 3 ? 'Créditer les 3 tours' : 'Créditer le tour'}
                                 </button>
                               )}
                             </div>

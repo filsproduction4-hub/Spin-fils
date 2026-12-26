@@ -20,7 +20,7 @@ export const PAYMENT_OFFERS: Record<PaymentPackId, PaymentOffer> = {
     packId: 'pack2',
     amount: 311,
     amountFormatted: '311.00',
-    tours: 2,
+    tours: 3,
     feeChargeMode: 'DEDUCTED',
   },
 };

@@ -397,8 +397,8 @@ export function WheelScreen({
           }
         } else {
           setPaymentMessage(
-            creditRes.toursCredited === 2
-              ? 'Paiement confirmé, +2 tours.'
+            creditRes.toursCredited === 3
+              ? 'Paiement confirmé, +3 tours.'
               : 'Paiement confirmé, +1 tour.'
           );
         }
@@ -480,8 +480,8 @@ export function WheelScreen({
       if (!validStored || validStored.reference !== candidateRef) {
         saveStoredPendingPayment({ reference: candidateRef, uid: walletUid, startedAt });
       }
-      const isPack2 = record.packId === 'pack2' || Number(record.amount) === 311;
-      setActivePaymentOffer({ amount: isPack2 ? 311 : 200, tours: isPack2 ? 2 : 1 });
+      const isPack = record.packId === 'pack2' || Number(record.amount) === 311;
+      setActivePaymentOffer({ amount: isPack ? 329 : 211, tours: isPack ? 3 : 1 });
       setIsConfirmingPayment(true);
       setErrorMessage(null);
       setLandedOutcome(null);
@@ -983,9 +983,9 @@ export function WheelScreen({
               <div className="w-full rounded-2xl border border-[#070E24]/20 bg-white p-3.5 flex flex-col gap-2.5">
                 <p className="text-xs sm:text-sm text-[#070E24] leading-snug">
                   Ouvre la page sécurisée SasPay pour finaliser ton paiement (
-                  {activePaymentOffer?.tours === 2
-                    ? '2 tours : 311 FCFA'
-                    : '1 tour : 200 FCFA'}
+                  {activePaymentOffer?.tours === 3
+                    ? 'Pack 3 tours : 329 F'
+                    : '1 tour : 211 F'}
                   ). Cette fenêtre détectera automatiquement la confirmation.
                 </p>
                 <a
@@ -1106,7 +1106,7 @@ export function WheelScreen({
                   ) : (
                     <>
                       <span className="text-xs font-semibold text-white/85">Rembourser 1 tour</span>
-                      <span className="text-base font-extrabold tabular-nums mt-0.5">200 F</span>
+                      <span className="text-base font-extrabold tabular-nums mt-0.5">211 F</span>
                     </>
                   )}
                 </button>
@@ -1121,13 +1121,10 @@ export function WheelScreen({
                     <span className="text-xs font-bold">Redirection...</span>
                   ) : (
                     <>
-                      <span className="text-xs font-bold">Pack 2 tours</span>
-                      <span className="flex items-baseline gap-1.5 mt-0.5 tabular-nums">
-                        <span className="text-base font-extrabold">311 F</span>
-                        <span className="text-[11px] line-through opacity-60">400 F</span>
-                      </span>
+                      <span className="text-xs font-bold">Pack 3 tours</span>
+                      <span className="text-base font-extrabold tabular-nums mt-0.5">329 F</span>
                       <span className="text-[11px] font-semibold text-[#070E24]/80 tabular-nums">
-                        Économise 89 F
+                        Économise 304 F
                       </span>
                     </>
                   )}
@@ -1147,7 +1144,7 @@ export function WheelScreen({
                   ) : (
                     <>
                       <span className="text-xs font-semibold text-white/85">1 tour</span>
-                      <span className="text-base font-extrabold tabular-nums mt-0.5">200 F</span>
+                      <span className="text-base font-extrabold tabular-nums mt-0.5">211 F</span>
                     </>
                   )}
                 </button>
@@ -1162,13 +1159,10 @@ export function WheelScreen({
                     <span className="text-xs font-bold">Redirection...</span>
                   ) : (
                     <>
-                      <span className="text-xs font-bold">Pack 2 tours</span>
-                      <span className="flex items-baseline gap-1.5 mt-0.5 tabular-nums">
-                        <span className="text-base font-extrabold">311 F</span>
-                        <span className="text-[11px] line-through opacity-60">400 F</span>
-                      </span>
+                      <span className="text-xs font-bold">Pack 3 tours</span>
+                      <span className="text-base font-extrabold tabular-nums mt-0.5">329 F</span>
                       <span className="text-[11px] font-semibold text-[#070E24]/80 tabular-nums">
-                        Économise 89 F
+                        Économise 304 F
                       </span>
                     </>
                   )}

@@ -593,11 +593,11 @@ async function startServer(): Promise<void> {
 
       const description =
         motif === 'remboursement'
-          ? offer.tours === 2
-            ? 'Spin Fils - Remboursement 2 tours (311 FCFA)'
+          ? offer.packId === 'pack2'
+            ? 'Spin Fils - Remboursement pack 3 tours'
             : 'Spin Fils - Remboursement tour (200 FCFA)'
-          : offer.tours === 2
-            ? 'Spin Fils - Pack 2 tours (311 FCFA)'
+          : offer.packId === 'pack2'
+            ? 'Spin Fils - Pack 3 tours'
             : 'Spin Fils - Achat 1 tour (200 FCFA)';
 
       const sasPayPayload: Record<string, unknown> = {

@@ -299,7 +299,7 @@ function resolveOfferFromRecord(record: {
   tours?: unknown;
 }): { packId: PaymentPackId; amount: number; tours: number } {
   if (record.packId === 'single' || record.packId === 'pack2') {
-    const tours = record.packId === 'pack2' ? 2 : 1;
+    const tours = record.packId === 'pack2' ? 3 : 1;
     const expectedAmount = record.packId === 'pack2' ? 311 : 200;
     if (record.tours !== undefined && record.tours !== null) {
       const parsedTours = Number(record.tours);
@@ -311,7 +311,7 @@ function resolveOfferFromRecord(record: {
   }
   const cents = Math.round(Number(record.amount) * 100);
   if (cents === 20000) return { packId: 'single', amount: 200, tours: 1 };
-  if (cents === 31100) return { packId: 'pack2', amount: 311, tours: 2 };
+  if (cents === 31100) return { packId: 'pack2', amount: 311, tours: 3 };
   throw new Error('Montant de paiement invalide.');
 }
 
