@@ -3,9 +3,12 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
@@ -17,6 +20,8 @@ import {
   PaymentStatus,
   SpinMode,
   UserWallet,
+  WithdrawalOperator,
+  WithdrawalRequest,
 } from '../types';
 import { WheelSlice } from '../wheelConfig';
 
@@ -164,6 +169,9 @@ export async function executeWheelSpin(
       }
 
       const data = snap.data() as UserWallet;
+      if (data.blocked) {
+        throw new Error('Ton compte est temporairement bloqué.');
+      }
       if (data.toursDisponibles <= 0) {
         throw new Error('Aucun tour disponible.');
       }
@@ -230,7 +238,11 @@ export async function executeWheelSpin(
       };
     });
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Aucun tour disponible')) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Aucun tour disponible') ||
+        error.message.includes('temporairement bloqué'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
@@ -489,5 +501,105 @@ export async function markSasPayPaymentFailed(
     });
   } catch {
     // Non-fatal: server ledger already tracks failed status
+  }
+}
+
+function generateWithdrawalId(): string {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  const suffix = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join('');
+  return `wd_${Date.now()}_${suffix}`;
+}
+
+export async function submitWithdrawalRequest(
+  wallet: UserWallet,
+  input: {
+    amount: number;
+    phoneNumber: string;
+    operator: WithdrawalOperator;
+  }
+): Promise<WithdrawalRequest> {
+  if (wallet.blocked) {
+    throw new Error('Ton compte est temporairement bloqué.');
+  }
+
+  const amount = Math.floor(Number(input.amount));
+  if (!Number.isFinite(amount) || amount < BLUEPRINT_CONSTRAINTS.MIN_WITHDRAWAL_FCFA) {
+    throw new Error('Minimum 2 000 FCFA pour retirer.');
+  }
+  if (amount > wallet.argentGagne) {
+    throw new Error('Montant supérieur à ton solde FCFA disponible.');
+  }
+
+  const cleanedPhone = input.phoneNumber.trim().replace(/\s+/g, ' ');
+  if (!BLUEPRINT_CONSTRAINTS.MOMO_PHONE_PATTERN.test(cleanedPhone) || cleanedPhone.length < 6 || cleanedPhone.length > 25) {
+    throw new Error('Numéro Mobile Money invalide.');
+  }
+
+  const operator: WithdrawalOperator = input.operator === 'MTN' ? 'MTN' : 'Airtel';
+  const id = generateWithdrawalId();
+  const payload: Record<string, unknown> = {
+    id,
+    userId: wallet.uid,
+    userName: sanitizeDisplayName(wallet.displayName),
+    amount,
+    operator,
+    phoneNumber: cleanedPhone,
+    status: 'PENDING',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (wallet.email) {
+    payload.userEmail = wallet.email.slice(0, BLUEPRINT_CONSTRAINTS.EMAIL_MAX_LENGTH);
+  }
+
+  const path = `withdrawals/${id}`;
+  try {
+    await setDoc(doc(db, 'withdrawals', id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id,
+    userId: wallet.uid,
+    userName: sanitizeDisplayName(wallet.displayName),
+    userEmail: wallet.email,
+    amount,
+    operator,
+    phoneNumber: cleanedPhone,
+    status: 'PENDING',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function extractCreatedMs(raw: unknown): number {
+  if (!raw) return 0;
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (typeof raw === 'object' && raw !== null && 'toMillis' in raw && typeof (raw as { toMillis: unknown }).toMillis === 'function') {
+    return (raw as { toMillis: () => number }).toMillis();
+  }
+  return 0;
+}
+
+export async function fetchUserWithdrawals(uid: string): Promise<WithdrawalRequest[]> {
+  const path = 'withdrawals';
+  try {
+    const q = query(collection(db, 'withdrawals'), where('userId', '==', uid));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => ({
+      ...(d.data() as WithdrawalRequest),
+      id: d.id,
+    }));
+    return items.sort((a, b) => extractCreatedMs(b.createdAt) - extractCreatedMs(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }

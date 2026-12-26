@@ -1,4 +1,7 @@
 import { onRequestGet as onHealthGet } from '../functions/api/health';
+import { onRequestGet as onAdminAccessGet } from '../functions/api/admin/access';
+import { onRequestPost as onAdminActionPost } from '../functions/api/admin/action';
+import { onRequestGet as onAdminOverviewGet } from '../functions/api/admin/overview';
 import { onRequestGet as onConfigGet } from '../functions/api/payments/config';
 import { onRequestPost as onCreateSessionPost } from '../functions/api/payments/create-session';
 import { onRequestPost as onMarkClaimedPost } from '../functions/api/payments/mark-claimed/[reference]';
@@ -97,6 +100,28 @@ async function handleApiRequest(request: Request, env: CloudflareEnv, pathname: 
       return onMarkClaimedPost(
         makeContext(request, env, { reference: decodePathParam(claimedMatch[1]) })
       );
+    }
+    return methodNotAllowed(['POST']);
+  }
+
+  // Admin verification & management (server-side ADMIN_EMAIL verified on every request)
+  if (normalizedPath === '/api/admin/access') {
+    if (method === 'GET') {
+      return onAdminAccessGet(makeContext(request, env, {}));
+    }
+    return methodNotAllowed(['GET']);
+  }
+
+  if (normalizedPath === '/api/admin/overview') {
+    if (method === 'GET') {
+      return onAdminOverviewGet(makeContext(request, env, {}));
+    }
+    return methodNotAllowed(['GET']);
+  }
+
+  if (normalizedPath === '/api/admin/action') {
+    if (method === 'POST') {
+      return onAdminActionPost(makeContext(request, env, {}));
     }
     return methodNotAllowed(['POST']);
   }

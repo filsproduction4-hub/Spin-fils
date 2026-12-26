@@ -34,8 +34,18 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'tsibafils04@gmail.com';
+    }
+
+    function isNotBlocked(data) {
+      return !('blocked' in data) || data.blocked == false;
+    }
+
     // Validation Blueprint: UserWallet
-    function isValidUserWallet(data) {
+    function isValidUserWallet(data, expectedUid) {
       return data.keys().hasAll([
           'uid',
           'displayName',
@@ -59,11 +69,13 @@ service cloud.firestore {
           'demoSpinsGranted',
           'hasPaidMode',
           'lastPaymentRef',
+          'blocked',
+          'blockedReason',
           'createdAt',
           'updatedAt'
         ])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
+        && data.uid == expectedUid
         && data.displayName is string
         && data.displayName.size() >= 1
         && data.displayName.size() <= 80
@@ -85,8 +97,8 @@ service cloud.firestore {
         && data.pointsFils is int
         && data.pointsFils >= 0
         && data.toursDisponibles is int
-        && data.toursDisponibles >= -1000
-        && data.toursDisponibles <= 100000
+        && data.toursDisponibles >= -10000
+        && data.toursDisponibles <= 1000000
         && data.demoSpinsGranted is bool
         && (!('hasPaidMode' in data) || data.hasPaidMode is bool)
         && (!('lastPaymentRef' in data) || (
@@ -94,6 +106,11 @@ service cloud.firestore {
           && data.lastPaymentRef.size() >= 1
           && data.lastPaymentRef.size() <= 64
           && data.lastPaymentRef.matches('^[a-zA-Z0-9_\\-]+$')
+        ))
+        && (!('blocked' in data) || data.blocked is bool)
+        && (!('blockedReason' in data) || (
+          data.blockedReason is string
+          && data.blockedReason.size() <= 300
         ))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -124,7 +141,7 @@ service cloud.firestore {
     }
 
     // Validation Blueprint: PaymentRecord
-    function isValidPaymentRecord(data) {
+    function isValidPaymentRecord(data, expectedUid) {
       return data.keys().hasAll([
           'reference',
           'userId',
@@ -152,7 +169,7 @@ service cloud.firestore {
         && isValidId(data.reference)
         && data.reference.size() <= 64
         && isValidId(data.userId)
-        && data.userId == request.auth.uid
+        && data.userId == expectedUid
         && data.sessionId is string
         && data.sessionId.size() >= 1
         && data.sessionId.size() <= 128
@@ -214,19 +231,145 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // Users Collection (Private Owner-Only Wallet)
+    // Validation Blueprint: WithdrawalRequest
+    function isValidWithdrawalRequest(data) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'userName',
+          'amount',
+          'operator',
+          'phoneNumber',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'userName',
+          'userEmail',
+          'amount',
+          'operator',
+          'phoneNumber',
+          'status',
+          'message',
+          'rejectionReason',
+          'processedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id.size() <= 64
+        && isValidId(data.userId)
+        && data.userName is string
+        && data.userName.size() >= 1
+        && data.userName.size() <= 80
+        && (!('userEmail' in data) || (
+          data.userEmail is string
+          && data.userEmail.size() <= 150
+        ))
+        && data.amount is int
+        && data.amount >= 2000
+        && data.amount <= 100000000
+        && data.operator is string
+        && data.operator.size() <= 10
+        && data.operator in ['Airtel', 'MTN']
+        && data.phoneNumber is string
+        && data.phoneNumber.size() >= 6
+        && data.phoneNumber.size() <= 25
+        && data.phoneNumber.matches('^[+0-9][0-9\\s\\-]{5,22}$')
+        && data.status is string
+        && data.status.size() <= 12
+        && data.status in ['PENDING', 'APPROVED', 'PAID', 'REJECTED']
+        && (!('message' in data) || (
+          data.message is string
+          && data.message.size() <= 300
+        ))
+        && (!('rejectionReason' in data) || (
+          data.rejectionReason is string
+          && data.rejectionReason.size() <= 300
+        ))
+        && (!('processedBy' in data) || (
+          data.processedBy is string
+          && data.processedBy.size() <= 150
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: AdminLogEntry
+    function isValidAdminLog(data) {
+      return data.keys().hasAll([
+          'id',
+          'adminUid',
+          'adminEmail',
+          'action',
+          'targetUid',
+          'targetName',
+          'details',
+          'motif',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'adminUid',
+          'adminEmail',
+          'action',
+          'targetUid',
+          'targetName',
+          'details',
+          'motif',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id.size() <= 64
+        && isValidId(data.adminUid)
+        && data.adminEmail is string
+        && data.adminEmail.size() >= 3
+        && data.adminEmail.size() <= 150
+        && data.action is string
+        && data.action.size() >= 1
+        && data.action.size() <= 60
+        && data.targetUid is string
+        && data.targetUid.size() >= 1
+        && data.targetUid.size() <= 128
+        && data.targetName is string
+        && data.targetName.size() >= 1
+        && data.targetName.size() <= 120
+        && data.details is string
+        && data.details.size() >= 1
+        && data.details.size() <= 400
+        && data.motif is string
+        && data.motif.size() >= 1
+        && data.motif.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    // Collection-group read access strictly for verified admin
+    match /{path=**}/payments/{paymentId} {
+      allow get, list: if isAdmin();
+    }
+
+    match /{path=**}/history/{historyId} {
+      allow get, list: if isAdmin();
+    }
+
+    // Users Collection (Private Owner-Only Wallet + Admin Management)
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
       allow create: if isOwner(userId)
         && isVerifiedUser()
         && isValidId(userId)
-        && isValidUserWallet(incoming())
+        && isValidUserWallet(incoming(), userId)
         && incoming().argentGagne == 0
         && incoming().pointsFils == 0
         && incoming().toursDisponibles == 2
         && incoming().demoSpinsGranted == true
         && (!('hasPaidMode' in incoming()) || incoming().hasPaidMode == false)
+        && (!('blocked' in incoming()) || incoming().blocked == false)
+        && !('blockedReason' in incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
@@ -240,69 +383,82 @@ service cloud.firestore {
             && request.auth.token.email_verified == true
           )
         );
-      allow update: if isOwner(userId)
-        && isVerifiedUser()
-        && isValidId(userId)
-        && isValidUserWallet(incoming())
+      allow update: if isValidId(userId)
+        && isValidUserWallet(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().authProvider == existing().authProvider
         && incoming().demoSpinsGranted == existing().demoSpinsGranted
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Update display name
-          (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
-            && incoming().argentGagne == existing().argentGagne
-            && incoming().pointsFils == existing().pointsFils
-            && incoming().toursDisponibles == existing().toursDisponibles) ||
-          // Action 2: Consume 1 demo spin (no rewards credited in demo)
-          (incoming().diff(existing()).affectedKeys().hasOnly(['toursDisponibles', 'updatedAt'])
-            && (!('hasPaidMode' in existing()) || existing().hasPaidMode == false)
-            && existing().demoSpinsGranted == true
-            && existing().toursDisponibles > 0
-            && incoming().toursDisponibles == existing().toursDisponibles - 1
-            && incoming().argentGagne == existing().argentGagne
-            && incoming().pointsFils == existing().pointsFils) ||
-          // Action 3: Credit exactly 1 tour from a pending SasPay payment transitioning credited false -> true
-          (incoming().diff(existing()).affectedKeys().hasOnly(['toursDisponibles', 'hasPaidMode', 'lastPaymentRef', 'updatedAt'])
-            && existing().toursDisponibles <= 0
-            && incoming().toursDisponibles == existing().toursDisponibles + 1
-            && incoming().hasPaidMode == true
-            && 'lastPaymentRef' in incoming()
-            && isValidId(incoming().lastPaymentRef)
-            && incoming().argentGagne == existing().argentGagne
-            && incoming().pointsFils == existing().pointsFils
-            && exists(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef))
-            && get(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef)).data.credited == false
-            && getAfter(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef)).data.credited == true
-            && getAfter(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef)).data.status == 'SUCCESS') ||
-          // Action 4: Paid spin (consumes 1 tour and credits exact wheel outcome)
-          (incoming().diff(existing()).affectedKeys().hasOnly(['argentGagne', 'pointsFils', 'toursDisponibles', 'updatedAt'])
-            && ('hasPaidMode' in existing() && existing().hasPaidMode == true)
-            && existing().toursDisponibles > 0
-            && isValidPaidSpinOutcome(existing(), incoming()))
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'argentGagne',
+              'pointsFils',
+              'toursDisponibles',
+              'hasPaidMode',
+              'lastPaymentRef',
+              'blocked',
+              'blockedReason',
+              'updatedAt'
+            ])) ||
+          (isOwner(userId)
+            && isVerifiedUser()
+            && (
+              // Action 1: Update display name
+              (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+                && incoming().argentGagne == existing().argentGagne
+                && incoming().pointsFils == existing().pointsFils
+                && incoming().toursDisponibles == existing().toursDisponibles) ||
+              // Action 2: Consume 1 demo spin (no rewards credited in demo)
+              (incoming().diff(existing()).affectedKeys().hasOnly(['toursDisponibles', 'updatedAt'])
+                && isNotBlocked(existing())
+                && (!('hasPaidMode' in existing()) || existing().hasPaidMode == false)
+                && existing().demoSpinsGranted == true
+                && existing().toursDisponibles > 0
+                && incoming().toursDisponibles == existing().toursDisponibles - 1
+                && incoming().argentGagne == existing().argentGagne
+                && incoming().pointsFils == existing().pointsFils) ||
+              // Action 3: Credit exactly 1 tour from a pending SasPay payment transitioning credited false -> true
+              (incoming().diff(existing()).affectedKeys().hasOnly(['toursDisponibles', 'hasPaidMode', 'lastPaymentRef', 'updatedAt'])
+                && existing().toursDisponibles <= 0
+                && incoming().toursDisponibles == existing().toursDisponibles + 1
+                && incoming().hasPaidMode == true
+                && 'lastPaymentRef' in incoming()
+                && isValidId(incoming().lastPaymentRef)
+                && incoming().argentGagne == existing().argentGagne
+                && incoming().pointsFils == existing().pointsFils
+                && exists(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef))
+                && get(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef)).data.credited == false
+                && getAfter(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef)).data.credited == true
+                && getAfter(/databases/$(database)/documents/users/$(userId)/payments/$(incoming().lastPaymentRef)).data.status == 'SUCCESS') ||
+              // Action 4: Paid spin (consumes 1 tour and credits exact wheel outcome)
+              (incoming().diff(existing()).affectedKeys().hasOnly(['argentGagne', 'pointsFils', 'toursDisponibles', 'updatedAt'])
+                && isNotBlocked(existing())
+                && ('hasPaidMode' in existing() && existing().hasPaidMode == true)
+                && existing().toursDisponibles > 0
+                && isValidPaidSpinOutcome(existing(), incoming()))
+            ))
         );
       allow delete: if false;
 
-      // SasPay Payments Subcollection (Owner-Only, atomic single-credit guarantee)
+      // SasPay Payments Subcollection (Owner-Only + Admin crediting)
       match /payments/{paymentId} {
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(paymentId);
-        allow list: if isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid;
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(paymentId);
+        allow list: if isAdmin() || (isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid);
         allow create: if isOwner(userId)
           && isVerifiedUser()
           && isValidId(userId)
           && isValidId(paymentId)
-          && isValidPaymentRecord(incoming())
+          && isValidPaymentRecord(incoming(), userId)
           && incoming().reference == paymentId
           && incoming().status == 'PENDING'
           && incoming().credited == false
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if isOwner(userId)
-          && isVerifiedUser()
-          && isValidId(userId)
+        allow update: if isValidId(userId)
           && isValidId(paymentId)
-          && isValidPaymentRecord(incoming())
+          && isValidPaymentRecord(incoming(), userId)
           && incoming().reference == existing().reference
           && incoming().userId == existing().userId
           && incoming().sessionId == existing().sessionId
@@ -313,20 +469,28 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'credited', 'updatedAt'])
           && existing().credited == false
-          && existing().status == 'PENDING'
           && (
-            (incoming().status == 'SUCCESS'
-              && incoming().credited == true
-              && getAfter(/databases/$(database)/documents/users/$(userId)).data.lastPaymentRef == paymentId) ||
-            (incoming().status == 'FAILED' && incoming().credited == false)
+            (isAdmin()
+              && existing().status in ['PENDING', 'SUCCESS']
+              && incoming().status == 'SUCCESS'
+              && incoming().credited == true) ||
+            (isOwner(userId)
+              && isVerifiedUser()
+              && existing().status == 'PENDING'
+              && (
+                (incoming().status == 'SUCCESS'
+                  && incoming().credited == true
+                  && getAfter(/databases/$(database)/documents/users/$(userId)).data.lastPaymentRef == paymentId) ||
+                (incoming().status == 'FAILED' && incoming().credited == false)
+              ))
           );
         allow delete: if false;
       }
 
-      // Spin History Subcollection (Owner-Only, Immutable)
+      // Spin History Subcollection (Owner-Only + Admin Read, Immutable)
       match /history/{historyId} {
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(historyId);
-        allow list: if isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid;
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(historyId);
+        allow list: if isAdmin() || (isOwner(userId) && isValidId(userId) && resource.data.userId == request.auth.uid);
         allow create: if isOwner(userId)
           && isVerifiedUser()
           && isValidId(userId)
@@ -337,6 +501,78 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if false;
       }
+    }
+
+    // Withdrawals Collection (Owner creates PENDING / reads own; Admin validates, marks PAID, rejects)
+    match /withdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId) && (isAdmin() || isOwner(existing().userId));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(withdrawalId)
+        && isValidWithdrawalRequest(incoming())
+        && incoming().id == withdrawalId
+        && isOwner(incoming().userId)
+        && incoming().status == 'PENDING'
+        && incoming().amount >= 2000
+        && !('message' in incoming())
+        && !('rejectionReason' in incoming())
+        && !('processedBy' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && isNotBlocked(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        && incoming().amount <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.argentGagne;
+      allow update: if isAdmin()
+        && isValidId(withdrawalId)
+        && isValidWithdrawalRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().userName == existing().userName
+        && incoming().amount == existing().amount
+        && incoming().operator == existing().operator
+        && incoming().phoneNumber == existing().phoneNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (!('userEmail' in existing()) || incoming().userEmail == existing().userEmail)
+        && (
+          // PENDING -> APPROVED (atomic debit verified against player wallet)
+          (existing().status == 'PENDING'
+            && incoming().status == 'APPROVED'
+            && 'message' in incoming()
+            && incoming().message.size() >= 1
+            && 'processedBy' in incoming()
+            && incoming().processedBy.size() >= 3
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'message', 'processedBy', 'updatedAt'])
+            && getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.argentGagne == get(/databases/$(database)/documents/users/$(existing().userId)).data.argentGagne - existing().amount
+            && getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.argentGagne >= 0) ||
+          // APPROVED -> PAID (manual transfer sent)
+          (existing().status == 'APPROVED'
+            && incoming().status == 'PAID'
+            && 'processedBy' in incoming()
+            && incoming().processedBy.size() >= 3
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'processedBy', 'updatedAt'])) ||
+          // PENDING -> REJECTED (mandatory reason, wallet untouched)
+          (existing().status == 'PENDING'
+            && incoming().status == 'REJECTED'
+            && 'rejectionReason' in incoming()
+            && incoming().rejectionReason.size() >= 1
+            && 'processedBy' in incoming()
+            && incoming().processedBy.size() >= 3
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'processedBy', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Admin Activity Logs (Immutable, strictly admin-only)
+    match /adminLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidAdminLog(incoming())
+        && incoming().id == logId
+        && incoming().adminUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // Phone Accounts Uniqueness Lock (1 phone number = 1 account)

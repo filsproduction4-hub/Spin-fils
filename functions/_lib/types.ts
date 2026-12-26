@@ -20,6 +20,7 @@ export interface CloudflareEnv {
   SASPAY_BASE_URL?: string;
   FIREBASE_PROJECT_ID?: string;
   APP_URL?: string;
+  ADMIN_EMAIL?: string;
 }
 
 export interface CfEventContext<Params extends Record<string, string | string[]> = Record<string, string>> {

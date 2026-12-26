@@ -1,0 +1,298 @@
+import { CloudflareEnv } from './types';
+
+const DEFAULT_FIREBASE_PROJECT_ID = 'gen-lang-client-0406492520';
+const FIRESTORE_DATABASE_ID = 'ai-studio-583dcbf7-a88a-44de-a60e-f23bdcfede6e';
+
+export type FirestoreValue =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { booleanValue: boolean }
+  | { timestampValue: string }
+  | { nullValue: null }
+  | { mapValue: { fields?: Record<string, FirestoreValue> } }
+  | { arrayValue: { values?: FirestoreValue[] } };
+
+export interface RawFirestoreDocument {
+  name: string;
+  fields?: Record<string, FirestoreValue>;
+  createTime?: string;
+  updateTime?: string;
+}
+
+export interface DecodedDocument<T = Record<string, unknown>> {
+  id: string;
+  name: string;
+  updateTime?: string;
+  data: T;
+}
+
+export interface FieldTransform {
+  fieldPath: string;
+  setToServerValue: 'REQUEST_TIME';
+}
+
+export interface FirestoreWrite {
+  update?: {
+    name: string;
+    fields: Record<string, FirestoreValue>;
+  };
+  updateMask?: {
+    fieldPaths: string[];
+  };
+  updateTransforms?: FieldTransform[];
+  currentDocument?: {
+    exists?: boolean;
+    updateTime?: string;
+  };
+}
+
+export function getFirestoreProjectId(env: CloudflareEnv): string {
+  return (env.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
+}
+
+export function getFirestoreBaseUrl(env: CloudflareEnv): string {
+  const projectId = getFirestoreProjectId(env);
+  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${FIRESTORE_DATABASE_ID}/documents`;
+}
+
+export function getFirestoreDocumentName(env: CloudflareEnv, relativePath: string): string {
+  const projectId = getFirestoreProjectId(env);
+  const cleanPath = relativePath.replace(/^\/+/, '');
+  return `projects/${projectId}/databases/${FIRESTORE_DATABASE_ID}/documents/${cleanPath}`;
+}
+
+export function decodeFirestoreValue(value: FirestoreValue | undefined): unknown {
+  if (!value) {
+    return undefined;
+  }
+  if ('stringValue' in value) return value.stringValue;
+  if ('integerValue' in value) return Number(value.integerValue);
+  if ('doubleValue' in value) return Number(value.doubleValue);
+  if ('booleanValue' in value) return value.booleanValue;
+  if ('timestampValue' in value) return value.timestampValue;
+  if ('nullValue' in value) return null;
+  if ('mapValue' in value) {
+    const out: Record<string, unknown> = {};
+    const fields = value.mapValue.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  if ('arrayValue' in value) {
+    return (value.arrayValue.values || []).map((v) => decodeFirestoreValue(v));
+  }
+  return undefined;
+}
+
+export function encodeFirestoreValue(value: unknown): FirestoreValue {
+  if (value === null || value === undefined) {
+    return { nullValue: null };
+  }
+  if (typeof value === 'boolean') {
+    return { booleanValue: value };
+  }
+  if (typeof value === 'number') {
+    if (Number.isInteger(value)) {
+      return { integerValue: String(value) };
+    }
+    return { doubleValue: value };
+  }
+  if (typeof value === 'string') {
+    return { stringValue: value };
+  }
+  if (Array.isArray(value)) {
+    return { arrayValue: { values: value.map((item) => encodeFirestoreValue(item)) } };
+  }
+  if (typeof value === 'object') {
+    const fields: Record<string, FirestoreValue> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        fields[k] = encodeFirestoreValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(value) };
+}
+
+export function encodeFields(record: Record<string, unknown>): Record<string, FirestoreValue> {
+  const fields: Record<string, FirestoreValue> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (value !== undefined) {
+      fields[key] = encodeFirestoreValue(value);
+    }
+  }
+  return fields;
+}
+
+export function decodeDocument<T = Record<string, unknown>>(
+  raw: RawFirestoreDocument
+): DecodedDocument<T> {
+  const parts = raw.name.split('/');
+  const id = parts[parts.length - 1] || '';
+  const data: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw.fields || {})) {
+    data[k] = decodeFirestoreValue(v);
+  }
+  return {
+    id,
+    name: raw.name,
+    updateTime: raw.updateTime,
+    data: data as T,
+  };
+}
+
+function authHeaders(idToken: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${idToken}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+}
+
+async function parseErrorDetail(response: Response): Promise<string> {
+  try {
+    const json = (await response.json()) as { error?: { message?: string; status?: string } };
+    return json.error?.message || json.error?.status || `HTTP ${response.status}`;
+  } catch {
+    return `HTTP ${response.status}`;
+  }
+}
+
+export class FirestoreRestError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function getDocument<T = Record<string, unknown>>(
+  idToken: string,
+  relativePath: string,
+  env: CloudflareEnv
+): Promise<DecodedDocument<T> | null> {
+  const baseUrl = getFirestoreBaseUrl(env);
+  const cleanPath = relativePath.replace(/^\/+/, '');
+  const response = await fetch(`${baseUrl}/${cleanPath}`, {
+    method: 'GET',
+    headers: authHeaders(idToken),
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    const detail = await parseErrorDetail(response);
+    throw new FirestoreRestError(detail, response.status);
+  }
+
+  const raw = (await response.json()) as RawFirestoreDocument;
+  return decodeDocument<T>(raw);
+}
+
+export async function listAllDocuments<T = Record<string, unknown>>(
+  idToken: string,
+  collectionPath: string,
+  env: CloudflareEnv,
+  maxDocs = 1000
+): Promise<DecodedDocument<T>[]> {
+  const baseUrl = getFirestoreBaseUrl(env);
+  const cleanPath = collectionPath.replace(/^\/+/, '');
+  const results: DecodedDocument<T>[] = [];
+  let pageToken = '';
+
+  while (results.length < maxDocs) {
+    const pageSize = Math.min(300, maxDocs - results.length);
+    const qs = new URLSearchParams({ pageSize: String(pageSize) });
+    if (pageToken) {
+      qs.set('pageToken', pageToken);
+    }
+
+    const response = await fetch(`${baseUrl}/${cleanPath}?${qs.toString()}`, {
+      method: 'GET',
+      headers: authHeaders(idToken),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (response.status === 404) {
+      return results;
+    }
+    if (!response.ok) {
+      const detail = await parseErrorDetail(response);
+      throw new FirestoreRestError(detail, response.status);
+    }
+
+    const body = (await response.json()) as {
+      documents?: RawFirestoreDocument[];
+      nextPageToken?: string;
+    };
+
+    for (const doc of body.documents || []) {
+      results.push(decodeDocument<T>(doc));
+    }
+
+    if (!body.nextPageToken) {
+      break;
+    }
+    pageToken = body.nextPageToken;
+  }
+
+  return results;
+}
+
+export async function runCollectionGroupQuery<T = Record<string, unknown>>(
+  idToken: string,
+  collectionId: string,
+  env: CloudflareEnv,
+  limit = 1000
+): Promise<DecodedDocument<T>[]> {
+  const baseUrl = getFirestoreBaseUrl(env);
+  const response = await fetch(`${baseUrl}:runQuery`, {
+    method: 'POST',
+    headers: authHeaders(idToken),
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId, allDescendants: true }],
+        limit,
+      },
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!response.ok) {
+    const detail = await parseErrorDetail(response);
+    throw new FirestoreRestError(detail, response.status);
+  }
+
+  const rows = (await response.json()) as Array<{ document?: RawFirestoreDocument }>;
+  const docs: DecodedDocument<T>[] = [];
+  for (const row of rows) {
+    if (row.document && row.document.name) {
+      docs.push(decodeDocument<T>(row.document));
+    }
+  }
+  return docs;
+}
+
+export async function commitWrites(
+  idToken: string,
+  writes: FirestoreWrite[],
+  env: CloudflareEnv
+): Promise<void> {
+  const baseUrl = getFirestoreBaseUrl(env);
+  const response = await fetch(`${baseUrl}:commit`, {
+    method: 'POST',
+    headers: authHeaders(idToken),
+    body: JSON.stringify({ writes }),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!response.ok) {
+    const detail = await parseErrorDetail(response);
+    throw new FirestoreRestError(detail, response.status);
+  }
+}

@@ -64,6 +64,15 @@
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "blocked": {
+          "type": "boolean",
+          "description": "Indique si le compte du joueur est temporairement bloqué par un administrateur."
+        },
+        "blockedReason": {
+          "type": "string",
+          "description": "Motif du blocage du compte saisi par l'administrateur.",
+          "maxLength": 300
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -232,6 +241,170 @@
         }
       },
       "required": ["uid", "phoneNumber", "createdAt"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "Demande manuelle de retrait FCFA (minimum 2 000 FCFA) traitée par l'administrateur.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identifiant unique de la demande.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Identifiant Firebase Auth du joueur.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Nom du joueur au moment de la demande.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "userEmail": {
+          "type": "string",
+          "description": "Email du joueur le cas échéant.",
+          "maxLength": 150
+        },
+        "amount": {
+          "type": "number",
+          "description": "Montant demandé en FCFA (minimum 2000)."
+        },
+        "operator": {
+          "type": "string",
+          "description": "Opérateur Mobile Money choisi.",
+          "enum": ["Airtel", "MTN"],
+          "maxLength": 10
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Numéro MoMo de réception.",
+          "minLength": 6,
+          "maxLength": 25,
+          "pattern": "^[+0-9][0-9\\s\\-]{5,22}$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Statut du retrait.",
+          "enum": ["PENDING", "APPROVED", "PAID", "REJECTED"],
+          "maxLength": 12
+        },
+        "message": {
+          "type": "string",
+          "description": "Message transmis au joueur lors de la validation.",
+          "maxLength": 300
+        },
+        "rejectionReason": {
+          "type": "string",
+          "description": "Motif obligatoire en cas de refus.",
+          "maxLength": 300
+        },
+        "processedBy": {
+          "type": "string",
+          "description": "Email de l'administrateur ayant traité la demande.",
+          "maxLength": 150
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date serveur de soumission."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date serveur de dernière mise à jour."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userName",
+        "amount",
+        "operator",
+        "phoneNumber",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminLogEntry": {
+      "title": "AdminLogEntry",
+      "description": "Journal immuable d'activité administrateur.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identifiant unique du journal.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminUid": {
+          "type": "string",
+          "description": "UID Firebase de l'administrateur.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminEmail": {
+          "type": "string",
+          "description": "Email vérifié de l'administrateur.",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "action": {
+          "type": "string",
+          "description": "Code ou libellé de l'action exécutée.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "targetUid": {
+          "type": "string",
+          "description": "UID du joueur concerné.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "targetName": {
+          "type": "string",
+          "description": "Nom du joueur concerné.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "details": {
+          "type": "string",
+          "description": "Détails de la modification effectuée.",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "motif": {
+          "type": "string",
+          "description": "Motif obligatoire saisi pour l'action.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date serveur de l'action."
+        }
+      },
+      "required": [
+        "id",
+        "adminUid",
+        "adminEmail",
+        "action",
+        "targetUid",
+        "targetName",
+        "details",
+        "motif",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -250,6 +423,14 @@
     "/phoneAccounts/{phoneKey}": {
       "schema": { "$ref": "#/entities/PhoneAccountLock" },
       "description": "Index immuable d'unicité d'un numéro de téléphone par compte."
+    },
+    "/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRequest" },
+      "description": "Demandes manuelles de retrait FCFA (owner-read/create PENDING, admin-manage)."
+    },
+    "/adminLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminLogEntry" },
+      "description": "Journal immuable de toutes les actions administrateur."
     }
   }
 }

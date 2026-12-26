@@ -2,9 +2,15 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import express, { NextFunction, Request, Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { DecodedIdToken, getAuth } from 'firebase-admin/auth';
+import {
+  handleAdminAccessGet,
+  handleAdminActionPost,
+  handleAdminOverviewGet,
+} from './functions/_lib/adminApi';
+import { CloudflareEnv } from './functions/_lib/types';
 
 type PaymentMotif = 'achat_tour' | 'remboursement';
 type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
@@ -747,6 +753,59 @@ async function startServer(): Promise<void> {
       });
     }
   );
+
+  // Admin endpoints (shared with Cloudflare Worker, strictly verified via env.ADMIN_EMAIL)
+  const buildWorkerEnv = (): CloudflareEnv => ({
+    ASSETS: { fetch: async () => new Response('Not found', { status: 404 }) },
+    SASPAY_API_KEY: process.env.SASPAY_API_KEY,
+    SASPAY_WEBHOOK_SECRET: process.env.SASPAY_WEBHOOK_SECRET,
+    SASPAY_BASE_URL: process.env.SASPAY_BASE_URL,
+    FIREBASE_PROJECT_ID: firebaseConfig.projectId,
+    APP_URL: process.env.APP_URL,
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+  });
+
+  const toWebRequest = (req: Request): globalThis.Request => {
+    const url = `http://localhost:${PORT}${req.originalUrl || req.url}`;
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(req.headers)) {
+      if (typeof value === 'string') {
+        headers.set(key, value);
+      } else if (Array.isArray(value)) {
+        headers.set(key, value.join(', '));
+      }
+    }
+    const method = req.method.toUpperCase();
+    const hasBody = method !== 'GET' && method !== 'HEAD';
+    return new globalThis.Request(url, {
+      method,
+      headers,
+      body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
+    });
+  };
+
+  const sendWebResponse = async (webRes: globalThis.Response, res: Response): Promise<void> => {
+    const text = await webRes.text();
+    const contentType = webRes.headers.get('content-type') || 'application/json; charset=utf-8';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(webRes.status).send(text);
+  };
+
+  app.get('/api/admin/access', async (req: Request, res: Response) => {
+    const webRes = await handleAdminAccessGet(toWebRequest(req), buildWorkerEnv());
+    await sendWebResponse(webRes, res);
+  });
+
+  app.get('/api/admin/overview', async (req: Request, res: Response) => {
+    const webRes = await handleAdminOverviewGet(toWebRequest(req), buildWorkerEnv());
+    await sendWebResponse(webRes, res);
+  });
+
+  app.post('/api/admin/action', async (req: Request, res: Response) => {
+    const webRes = await handleAdminActionPost(toWebRequest(req), buildWorkerEnv());
+    await sendWebResponse(webRes, res);
+  });
 
   // Return JSON 404 for unknown API routes
   app.use('/api', (_req: Request, res: Response) => {

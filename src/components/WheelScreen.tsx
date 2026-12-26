@@ -1,30 +1,30 @@
 import { MouseEvent, useEffect, useRef, useState } from 'react';
-import { Banknote, Check, Copy, LogOut, UserRound, Wallet, X } from 'lucide-react';
+import { Banknote, LogOut, UserRound, Wallet } from 'lucide-react';
 import { auth } from '../firebase';
+import { checkAdminAccess } from '../services/adminService';
 import {
   checkSasPayPaymentStatus,
   createPendingPaymentDoc,
   createSasPayCheckoutSession,
   creditVerifiedSasPayPayment,
   executeWheelSpin,
-  fetchPaymentConfig,
   fetchPaymentRecord,
+  fetchUserWallet,
   markSasPayPaymentFailed,
   markServerPaymentClaimed,
-  PaymentConfigResponse,
 } from '../services/walletService';
 import { BLUEPRINT_CONSTRAINTS, SpinMode, UserWallet } from '../types';
 import {
   pickWeightedSliceIndex,
   randomUnit,
-  simulateSpins,
   WHEEL_SLICES,
   WheelSlice,
 } from '../wheelConfig';
+import { AdminPanel } from './AdminPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SpinFilsLogo } from './SpinFilsLogo';
+import { WithdrawalsModal } from './WithdrawalsModal';
 
-const ADMIN_EMAIL = 'tsibafils04@gmail.com';
 const POLL_INTERVAL_MS = 3000;
 const POLL_TIMEOUT_MS = 120000;
 const PENDING_PAYMENT_KEY_PREFIX = 'spin_fils_pending_payment_';
@@ -111,16 +111,16 @@ export function WheelScreen({
   const [landedOutcome, setLandedOutcome] = useState<LandedOutcome | null>(null);
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [simCounts, setSimCounts] = useState<Record<string, number> | null>(null);
-  const [showWebhookModal, setShowWebhookModal] = useState(false);
-  const [paymentConfig, setPaymentConfig] = useState<PaymentConfigResponse | null>(null);
-  const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [pendingCheckoutUrl, setPendingCheckoutUrl] = useState<string | null>(null);
   const [activePaymentRef, setActivePaymentRef] = useState<string | null>(null);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
-  const [showWithdrawalsModal, setShowWithdrawalsModal] = useState(false);
+  const [withdrawalsModalMode, setWithdrawalsModalMode] = useState<'request' | 'list' | null>(null);
+  const [showPointsUnavailable, setShowPointsUnavailable] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [adminEmailVerified, setAdminEmailVerified] = useState<string | null>(null);
+  const [adminCheckBusy, setAdminCheckBusy] = useState(false);
+  const [adminAccessNotice, setAdminAccessNotice] = useState<string | null>(null);
 
   const wheelSvgRef = useRef<SVGSVGElement | null>(null);
   const rotationRef = useRef(0);
@@ -130,12 +130,6 @@ export function WheelScreen({
 
   const isAuthenticated = Boolean(wallet);
   const walletUid = wallet?.uid ?? null;
-
-  // Admin-only visibility (verified Fils Tanety Google account)
-  const isAdminAccount =
-    isAuthenticated &&
-    Boolean(auth.currentUser?.emailVerified) &&
-    (auth.currentUser?.email ?? '').toLowerCase() === ADMIN_EMAIL;
 
   const stopAnimationFrame = () => {
     if (rafRef.current !== null) {
@@ -157,8 +151,11 @@ export function WheelScreen({
       );
     } else {
       setShowAccountMenu(false);
-      setShowWithdrawalsModal(false);
+      setWithdrawalsModalMode(null);
+      setShowPointsUnavailable(false);
       setShowLogoutConfirm(false);
+      setAdminEmailVerified(null);
+      setAdminAccessNotice(null);
     }
   }, [walletUid]);
 
@@ -168,12 +165,47 @@ export function WheelScreen({
       await onSignOut();
       setShowLogoutConfirm(false);
       setShowAccountMenu(false);
-      setShowWithdrawalsModal(false);
+      setWithdrawalsModalMode(null);
+      setShowPointsUnavailable(false);
+      setAdminEmailVerified(null);
+      setAdminAccessNotice(null);
       setLandedOutcome(null);
       setPaymentMessage(null);
       setErrorMessage(null);
     } finally {
       setIsSigningOut(false);
+    }
+  };
+
+  const handleOpenAdmin = async () => {
+    if (adminCheckBusy) return;
+    setAdminAccessNotice(null);
+    if (!wallet || !auth.currentUser) {
+      onRequestAuth("Connecte-toi d'abord avec le compte administrateur.");
+      return;
+    }
+    setAdminCheckBusy(true);
+    try {
+      const result = await checkAdminAccess();
+      if (result.ok && result.email) {
+        setAdminEmailVerified(result.email);
+      } else {
+        setAdminAccessNotice(result.error || 'Accès refusé.');
+      }
+    } finally {
+      setAdminCheckBusy(false);
+    }
+  };
+
+  const refreshCurrentWallet = async () => {
+    if (!wallet?.uid) return;
+    try {
+      const fresh = await fetchUserWallet(wallet.uid);
+      if (fresh) {
+        onWalletUpdated(fresh);
+      }
+    } catch {
+      // Ignore refresh errors
     }
   };
 
@@ -338,34 +370,6 @@ export function WheelScreen({
   const toursToRepay = isNegative ? Math.abs(toursRestants) : 0;
   const isBusy = isSpinning || isSubmitting || isPaying || isConfirmingPayment;
 
-  const handleRunSimulation = () => {
-    if (!isAdminAccount) return;
-    setSimCounts(simulateSpins(100));
-  };
-
-  const handleOpenWebhookModal = async () => {
-    if (!isAdminAccount) return;
-    setShowWebhookModal(true);
-    setCopiedWebhook(false);
-    try {
-      const cfg = await fetchPaymentConfig();
-      setPaymentConfig(cfg);
-    } catch {
-      setPaymentConfig(null);
-    }
-  };
-
-  const handleCopyWebhookUrl = async () => {
-    if (!paymentConfig?.webhookUrl) return;
-    try {
-      await navigator.clipboard.writeText(paymentConfig.webhookUrl);
-      setCopiedWebhook(true);
-      window.setTimeout(() => setCopiedWebhook(false), 2000);
-    } catch {
-      // Fallback ignored if clipboard blocked
-    }
-  };
-
   const handleSpin = async (event: MouseEvent<HTMLButtonElement>) => {
     if (!event.isTrusted) return;
     if (!wallet) {
@@ -448,7 +452,9 @@ export function WheelScreen({
       setIsSubmitting(false);
       setIsSpinning(false);
       setFrozenWallet(null);
-      if (error instanceof Error && error.message.includes('Aucun tour disponible')) {
+      if (error instanceof Error && error.message.includes('temporairement bloqué')) {
+        setErrorMessage('Ton compte est temporairement bloqué.');
+      } else if (error instanceof Error && error.message.includes('Aucun tour disponible')) {
         setErrorMessage('Aucun tour disponible.');
       } else {
         setErrorMessage('Impossible de lancer le tour pour le moment. Réessaie dans un instant.');
@@ -586,20 +592,59 @@ export function WheelScreen({
                           )}
                         </div>
 
-                        <div className="space-y-2.5 text-sm border-b border-slate-100 pb-3.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-500">Solde FCFA</span>
-                            <span className="font-semibold text-[#070E24] tabular-nums">
-                              {wallet.argentGagne.toLocaleString('fr-FR')} FCFA
-                            </span>
+                        <div className="space-y-3 text-sm border-b border-slate-100 pb-3.5">
+                          <div className="rounded-2xl bg-[#F8FAFC] border border-slate-100 p-3 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-medium text-slate-500">Solde FCFA</span>
+                              <span className="font-bold text-[#070E24] tabular-nums">
+                                {wallet.argentGagne.toLocaleString('fr-FR')} FCFA
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setShowAccountMenu(false);
+                                setShowPointsUnavailable(false);
+                                setWithdrawalsModalMode('request');
+                              }}
+                              className="w-full min-h-[38px] px-3 rounded-xl bg-[#FACC15] text-[#000000] text-xs font-bold hover:bg-[#EAB308] cursor-pointer"
+                            >
+                              Retirer mon argent
+                            </button>
+                            {wallet.argentGagne < BLUEPRINT_CONSTRAINTS.MIN_WITHDRAWAL_FCFA && (
+                              <p className="text-[11px] text-amber-800 text-center">
+                                Minimum 2 000 FCFA pour retirer
+                              </p>
+                            )}
                           </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-500">Points Fils</span>
-                            <span className="font-semibold text-[#070E24] tabular-nums">
-                              {wallet.pointsFils.toLocaleString('fr-FR')}
-                            </span>
+
+                          <div className="rounded-2xl bg-[#F8FAFC] border border-slate-100 p-3 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-medium text-slate-500">Points Fils</span>
+                              <span className="font-bold text-[#070E24] tabular-nums">
+                                {wallet.pointsFils.toLocaleString('fr-FR')}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => setShowPointsUnavailable(true)}
+                              className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-[#070E24] text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                            >
+                              Retirer mes points Fils
+                            </button>
+                            {showPointsUnavailable && (
+                              <p
+                                role="status"
+                                className="text-[11px] text-slate-700 bg-white border border-slate-200 rounded-lg px-2.5 py-2 leading-snug"
+                              >
+                                Ce service n&apos;est pas encore disponible. Bientôt sur Fils Production.
+                              </p>
+                            )}
                           </div>
-                          <div className="flex items-center justify-between">
+
+                          <div className="flex items-center justify-between px-1">
                             <span className="text-slate-500">Tours restants</span>
                             <span
                               className={`font-semibold tabular-nums ${
@@ -617,7 +662,8 @@ export function WheelScreen({
                             role="menuitem"
                             onClick={() => {
                               setShowAccountMenu(false);
-                              setShowWithdrawalsModal(true);
+                              setShowPointsUnavailable(false);
+                              setWithdrawalsModalMode('list');
                             }}
                             className="w-full min-h-[44px] px-3.5 rounded-2xl text-sm font-medium text-[#070E24] hover:bg-slate-100 flex items-center gap-2.5 text-left cursor-pointer"
                           >
@@ -1017,211 +1063,45 @@ export function WheelScreen({
             <PWAInstallButton />
           </div>
 
-          {/* Admin-only controls (Fils Tanety only) */}
-          {isAdminAccount && (
-            <div className="flex items-center gap-5 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={handleRunSimulation}
-                className="text-xs font-medium text-slate-500 hover:text-[#070E24] underline underline-offset-2 cursor-pointer"
-              >
-                Simuler 100 tours
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenWebhookModal}
-                className="text-xs font-medium text-slate-500 hover:text-[#070E24] underline underline-offset-2 cursor-pointer"
-              >
-                Webhook SasPay
-              </button>
+          <footer className="text-xs text-slate-400 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div className="flex items-center gap-2">
+              <span>par Filsproduction</span>
+              <span aria-hidden="true">·</span>
+              <span>Fils TSIBA</span>
             </div>
-          )}
-
-          <footer className="text-xs text-slate-400 flex items-center gap-2">
-            <span>par Filsproduction</span>
-            <span aria-hidden="true">·</span>
-            <span>Fils TSIBA</span>
+            <button
+              type="button"
+              disabled={adminCheckBusy}
+              onClick={() => void handleOpenAdmin()}
+              className="text-[11px] text-slate-400 hover:text-slate-600 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              admin
+            </button>
           </footer>
+          {adminAccessNotice && (
+            <p role="alert" className="text-xs text-red-600 -mt-8">
+              {adminAccessNotice}
+            </p>
+          )}
         </div>
       </div>
 
-      {/* Admin 100-Spin Simulation Modal (purely in-memory, zero balance change) */}
-      {isAdminAccount && simCounts && (
-        <div
-          className="fixed inset-0 z-50 bg-[#070E24]/50 flex items-end sm:items-center justify-center p-0 sm:p-6"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="sim-title"
-        >
-          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-6 border border-slate-200 max-h-[85dvh] overflow-y-auto">
-            <div className="flex items-center justify-between mb-4">
-              <h2 id="sim-title" className="font-display text-lg font-bold text-[#070E24]">
-                Simulation admin · 100 tours
-              </h2>
-              <button
-                type="button"
-                onClick={() => setSimCounts(null)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-[#070E24] cursor-pointer"
-                aria-label="Fermer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-500 mb-4">
-              Test local sans modification des soldes ni de l&apos;historique.
-            </p>
-
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden mb-5">
-              {WHEEL_SLICES.map((slice) => (
-                <div
-                  key={slice.id}
-                  className="px-4 py-2.5 flex items-center justify-between text-sm"
-                >
-                  <span className="font-medium text-[#070E24]">
-                    {slice.label}
-                  </span>
-                  <span className="tabular-nums text-slate-600">
-                    <span className="font-bold text-[#070E24]">
-                      {simCounts[slice.id] ?? 0}
-                    </span>{' '}
-                    / 100 · {String(slice.weight).replace('.', ',')}%
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={handleRunSimulation}
-                className="flex-1 min-h-[46px] rounded-full bg-[#FACC15] text-[#000000] text-sm font-bold hover:bg-[#EAB308] cursor-pointer"
-              >
-                Relancer
-              </button>
-              <button
-                type="button"
-                onClick={() => setSimCounts(null)}
-                className="flex-1 min-h-[46px] rounded-full bg-[#070E24] text-white text-sm font-semibold hover:bg-[#0E1A3D] cursor-pointer"
-              >
-                Fermer
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Retirer mon argent / Mes demandes de retrait Modal */}
+      {isAuthenticated && wallet && withdrawalsModalMode && (
+        <WithdrawalsModal
+          wallet={wallet}
+          initialMode={withdrawalsModalMode}
+          onClose={() => setWithdrawalsModalMode(null)}
+        />
       )}
 
-      {/* Admin-only SasPay Webhook Modal */}
-      {isAdminAccount && showWebhookModal && (
-        <div
-          className="fixed inset-0 z-50 bg-[#070E24]/50 flex items-end sm:items-center justify-center p-0 sm:p-6"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="webhook-title"
-        >
-          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-6 border border-slate-200">
-            <div className="flex items-center justify-between mb-4">
-              <h2 id="webhook-title" className="font-display text-lg font-bold text-[#070E24]">
-                Webhook SasPay (Admin)
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowWebhookModal(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-[#070E24] cursor-pointer"
-                aria-label="Fermer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-500 mb-3">
-              Copie cette URL dans la configuration des webhooks de ton compte SasPay :
-            </p>
-
-            <div className="bg-[#F8FAFC] border border-slate-200 rounded-2xl p-3 mb-4 break-all text-xs font-mono text-[#070E24]">
-              {paymentConfig?.webhookUrl || 'Chargement...'}
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={handleCopyWebhookUrl}
-                disabled={!paymentConfig?.webhookUrl}
-                className="flex-1 min-h-[46px] rounded-full bg-[#FACC15] text-[#000000] text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-[#EAB308] disabled:opacity-50 cursor-pointer"
-              >
-                {copiedWebhook ? (
-                  <>
-                    <Check className="w-4 h-4" aria-hidden="true" />
-                    <span>Copié</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4" aria-hidden="true" />
-                    <span>Copier l&apos;URL</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowWebhookModal(false)}
-                className="flex-1 min-h-[46px] rounded-full bg-[#070E24] text-white text-sm font-semibold hover:bg-[#0E1A3D] cursor-pointer"
-              >
-                Fermer
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Mes demandes de retrait Modal */}
-      {isAuthenticated && wallet && showWithdrawalsModal && (
-        <div
-          className="fixed inset-0 z-50 bg-[#070E24]/50 flex items-end sm:items-center justify-center p-0 sm:p-6"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="withdrawals-title"
-        >
-          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-6 sm:p-8 border border-slate-200">
-            <div className="flex items-center justify-between mb-4">
-              <h2 id="withdrawals-title" className="font-display text-lg font-bold text-[#070E24]">
-                Mes demandes de retrait
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowWithdrawalsModal(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-[#070E24] cursor-pointer"
-                aria-label="Fermer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-2 text-sm border-b border-slate-100 pb-4 mb-4">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500">Solde actuel</span>
-                <span className="font-bold text-[#070E24] tabular-nums">
-                  {wallet.argentGagne.toLocaleString('fr-FR')} FCFA
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500">Seuil minimum</span>
-                <span className="font-medium text-slate-700 tabular-nums">2 000 FCFA</span>
-              </div>
-            </div>
-
-            <p className="text-sm text-slate-500 text-center py-4 mb-4">
-              Aucune demande de retrait pour le moment.
-            </p>
-
-            <button
-              type="button"
-              onClick={() => setShowWithdrawalsModal(false)}
-              className="w-full min-h-[48px] rounded-full bg-[#070E24] text-white text-sm font-semibold hover:bg-[#0E1A3D] cursor-pointer"
-            >
-              Fermer
-            </button>
-          </div>
-        </div>
+      {/* Server-verified 4-tab Admin Panel */}
+      {adminEmailVerified && (
+        <AdminPanel
+          adminEmail={adminEmailVerified}
+          onClose={() => setAdminEmailVerified(null)}
+          onWalletPossiblyChanged={() => void refreshCurrentWallet()}
+        />
       )}
 
       {/* Logout Confirmation Modal */}
